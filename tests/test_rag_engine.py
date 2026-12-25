@@ -160,7 +160,7 @@ class RagEngineTests(unittest.TestCase):
             out = self.rag.generate_groq_text("hello", system_prompt="sys")
         self.assertEqual(out, "Spray recommended fungicide safely.")
         self.chat_groq_cls.assert_called_once_with(
-            model_name="llama-3.3-70b-versatile",
+            model_name="openai/gpt-oss-120b",
             api_key="test-groq-key",
             timeout=30,
         )

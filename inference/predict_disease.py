@@ -3,6 +3,9 @@ import torchvision.transforms as transforms
 from torchvision import models
 from PIL import Image
 import os
+import threading
+
+Image.MAX_IMAGE_PIXELS = 25_000_000
 
 # 1. Define the exact same transformations used during training
 transform = transforms.Compose([
@@ -18,23 +21,38 @@ class_names = [
     'septoria', 'smut', 'stem_fly', 'tan_spot', 'yellow_rust'
 ]
 
+_MODEL_CACHE = {}
+_MODEL_LOCK = threading.Lock()
+
+
+def _get_model(model_path):
+    resolved_path = os.path.abspath(model_path)
+    with _MODEL_LOCK:
+        model = _MODEL_CACHE.get(resolved_path)
+        if model is None:
+            # Initialize a blank ResNet50 architecture
+            model = models.resnet50()
+            
+            # Modify the final layer to match your 15 classes
+            num_ftrs = model.fc.in_features
+            model.fc = torch.nn.Linear(num_ftrs, len(class_names))
+            
+            # Load your trained weights into the architecture
+            # weights_only=True is a security best practice for loading PyTorch models
+            state_dict = torch.load(resolved_path, map_location=torch.device('cpu'), weights_only=True)
+            model.load_state_dict(state_dict)
+            
+            model.eval() # Set to evaluation mode (This will work now!)
+            _MODEL_CACHE[resolved_path] = model
+        return model
+
+
 def predict_wheat_disease(image_path, model_path='models/disease_resnet50.pth'):
-    # Initialize a blank ResNet50 architecture
-    model = models.resnet50()
+    model = _get_model(model_path)
     
-    # Modify the final layer to match your 15 classes
-    num_ftrs = model.fc.in_features
-    model.fc = torch.nn.Linear(num_ftrs, len(class_names))
-    
-    # Load your trained weights into the architecture
-    # weights_only=True is a security best practice for loading PyTorch models
-    state_dict = torch.load(model_path, map_location=torch.device('cpu'), weights_only=True)
-    model.load_state_dict(state_dict)
-    
-    model.eval() # Set to evaluation mode (This will work now!)
-    
-    # Load and transform the image
-    image = Image.open(image_path).convert('RGB')
+    # Load and transform the image (closing the handle promptly on Windows)
+    with Image.open(image_path) as raw_img:
+        image = raw_img.convert('RGB')
     input_tensor = transform(image).unsqueeze(0) # Add batch dimension
     
     # Run the prediction

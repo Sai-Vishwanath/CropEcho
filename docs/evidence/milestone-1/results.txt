@@ -1,0 +1,10 @@
+🧠 --- Loading existing RAG Brain from disk (Instant) ---
+startup / 200
+success ['llama-3.3-70b-versatile'] 200 {'advice': 'STUB_ADVICE', 'disease': 'Brown Rust'} saved 1
+RAG Error: HTTP Error 404: simulated
+404 ['llama-3.3-70b-versatile'] 200 {'advice': 'The RAG Engine is currently recalibrating.', 'disease': 'Brown Rust'} saved 1
+RAG Error: HTTP Error 400: simulated
+400 ['llama-3.3-70b-versatile'] 200 {'advice': 'The RAG Engine is currently recalibrating.', 'disease': 'Brown Rust'} saved 1
+empty ['llama-3.3-70b-versatile'] 200 {'advice': 'STUB_EMPTY_CONTEXT', 'disease': 'Brown Rust'} saved 1
+vision ['llama-3.3-70b-versatile'] 200 {'advice': 'STUB_ADVICE', 'disease': 'Unknown (Vision Model Error)'} saved 1
+no_store [] 200 {'advice': "Knowledge base is empty. Please add PDFs to the 'knowledge_base' folder and restart the server.", 'disease': 'Brown Rust'} saved 1

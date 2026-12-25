@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="csrf-token" content="{{ csrf_token() }}">
     <title>Field Dashboard | CropEcho</title>
     
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
@@ -21,7 +22,7 @@
 
         /* Growth Stage Styles */
         .stage-node { width: 18px; height: 18px; border-radius: 50%; border: 2px solid white; transition: all 0.5s ease; }
-        .node-active { background: #2e7d32; box-shadow: 0 0 10px #2e7d32; transform: scale(1.2); }
+        .node-active { background: #2e7d32; outline: 2px solid #1b4332; box-shadow: 0 2px 6px rgba(15, 23, 42, 0.18); transform: scale(1.15); }
         .node-inactive { background: #cbd5e1; }
         
         #registration-modal { display: none; position: fixed; z-index: 2100; top: 50%; left: 50%; transform: translate(-50%, -50%); background: white; padding: 2.5rem; border-radius: 24px; box-shadow: 0 20px 50px rgba(0,0,0,0.2); width: 420px; }
@@ -44,9 +45,27 @@
         .text-active { color: #2e7d32; }
         .text-inactive { color: #64748b; }
 
-        @keyframes pulse-red { 0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.4); } 70% { box-shadow: 0 0 0 10px rgba(239, 68, 68, 0); } 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); } }
+        @keyframes pulse-red { 0%, 100% { border-color: #dc2626; box-shadow: 0 4px 12px rgba(15, 23, 42, 0.08); } 50% { border-color: #991b1b; box-shadow: 0 6px 18px rgba(15, 23, 42, 0.14); } }
         .fusion-alert { animation: pulse-red 2s infinite; }
+        @media (prefers-reduced-motion: reduce) { .fusion-alert { animation: none; } }
         @keyframes spin { 100% { transform: rotate(360deg); } }
+
+        /* Fusion Scan Provenance UI */
+        .fusion-status-badge { display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 6px; font-weight: 700; font-size: 0.78rem; line-height: 1.3; border: 1px solid transparent; }
+        .fusion-badge-success { background: #dcfce7; color: #166534; border-color: #86efac; }
+        .fusion-badge-empty_evidence { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+        .fusion-badge-no_store { background: #e2e8f0; color: #334155; border-color: #cbd5e1; }
+        .fusion-badge-provider_error { background: #ffedd5; color: #9a3412; border-color: #fdba74; }
+        .fusion-badge-vision_error { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+        .fusion-badge-error { background: #fee2e2; color: #991b1b; border-color: #fca5a5; }
+        .fusion-badge-unsupported_crop { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+        .fusion-disease-line { margin: 0.7rem 0 0.4rem; font-size: 0.9rem; font-weight: 700; color: #78350f; }
+        .fusion-advice-body { margin: 0.55rem 0 0; font-size: 0.95rem; color: #78350f; line-height: 1.6; }
+        .fusion-sources { margin-top: 0.85rem; padding-top: 0.65rem; border-top: 1px solid rgba(146, 64, 14, 0.2); }
+        .fusion-sources-label { display: block; font-size: 0.75rem; font-weight: 700; color: #92400e; margin-bottom: 0.35rem; }
+        .fusion-sources-list { margin: 0; padding-left: 1.15rem; font-size: 0.8rem; color: #78350f; line-height: 1.5; }
+        .ai-disclaimer { margin: 0.85rem 0 0; padding-top: 0.6rem; border-top: 1px dashed rgba(146, 64, 14, 0.3); font-size: 0.78rem; color: #78350f; line-height: 1.4; }
+        .telemetry-note { margin: 0.9rem 0 0; font-size: 0.78rem; color: #475569; line-height: 1.45; }
 
         /* Push Notification (Toast) Styles */
         .toast-container { position: fixed; top: 80px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
@@ -64,41 +83,10 @@
     <!-- Floating Toast Notification Container -->
     <div id="toast-container" class="toast-container"></div>
 
-    <div class="modal-overlay" id="modal-overlay"></div>
-    <div id="registration-modal">
-        <h3 style="margin-top:0; color: #1b4332;"><i class="ph-fill ph-plus-circle"></i> Register This Farm</h3>
-        <p style="font-size: 0.85rem; color: #666; margin-bottom: 1.5rem;">Give your field a name to save it to your account dashboard.</p>
-        
-        <form action="/add-farm" method="POST">
-            <input type="hidden" name="lat" id="form-lat">
-            <input type="hidden" name="lon" id="form-lon">
-            <input type="hidden" name="boundary" id="form-boundary">
-            
-            <div class="form-group">
-                <label>Farm Name</label>
-                <input type="text" name="farm_name" placeholder="e.g. North Paddy Plot" required>
-            </div>
-            
-            <div class="form-group">
-                <label>Crop Type</label>
-                <select name="crop_type">
-                    <option value="Wheat" {% if current_crop == 'Wheat' %}selected{% endif %}>Wheat</option>
-                    <option value="Paddy" {% if current_crop == 'Paddy' %}selected{% endif %}>Paddy</option>
-                    <option value="Cotton" {% if current_crop == 'Cotton' %}selected{% endif %}>Cotton</option>
-                </select>
-            </div>
-
-            <div style="display: flex; gap: 10px; margin-top: 2rem;">
-                <button type="button" class="btn-jump" style="background: #f1f5f9; color: #475569; flex: 1;" onclick="closeModal()">Cancel</button>
-                <button type="submit" class="btn-jump" style="background: #2d6a4f; color: white; flex: 2;">Save Farm</button>
-            </div>
-        </form>
-    </div>
-
     <input type="hidden" id="hist-data" value='{{ history_data | tojson | safe }}'>
     <input type="hidden" id="hist-labels" value='{{ history_labels | tojson | safe }}'>
     <input type="hidden" id="moisture-now" value='{{ sensors.soil_moisture | default(50) }}'>
-    <input type="hidden" id="farm-boundary-data" value='{{ farm.boundary_coords | safe if farm else "" }}'>
+    <input type="hidden" id="farm-boundary-data" value="{{ farm.boundary_coords if farm and farm.boundary_coords else '' }}">
 
     <nav class="navbar">
         <a href="/" class="brand"><i class="ph-fill ph-leaf"></i> CropEcho</a>
@@ -122,9 +110,9 @@
         
         <div class="map-col">
             <div class="dash-card" style="margin-bottom: 2rem; background: #f8fafc; border: 1px solid #e2e8f0;">
-                <h3 style="color: #1b4332; margin-top: 0; margin-bottom: 1rem; display: flex; align-items: center; gap: 8px;">
+                <p style="color: #1b4332; font-size: 1.17rem; font-weight: 700; margin-top: 0; margin-bottom: 1rem; display: flex; align-items: center; gap: 8px;">
                     <i class="ph-fill ph-chart-bar"></i> Growth Stage: {{ stage_name | default('Development') }}
-                </h3>
+                </p>
     
                 <div style="display: flex; justify-content: space-between; align-items: center; padding: 0 10px;">
                     {% for i in range(1, 7) %}
@@ -158,20 +146,37 @@
                     {% endfor %}
                 </div>
                 
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:1rem;">
-                    <h3 style="margin:0; color: #1b4332;">
-                        {% if farm %}{{ farm.name }}{% else %}Satellite Field Explorer{% endif %}
-                    </h3>
+                <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:1rem;">
+                    <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+                        <h1 style="margin:0; color: #1b4332; font-size: 1.17rem; font-weight: 700;">
+                            {% if farm %}{{ farm.name }}{% else %}Satellite Field Explorer{% endif %}
+                        </h1>
+                        {% if farm %}
+                        <button type="button" id="toggle-rename-btn" class="btn-jump" style="padding: 4px 10px; font-size: 0.75rem;" onclick="toggleRenameForm()">
+                            Rename
+                        </button>
+                        {% endif %}
+                    </div>
                     <span style="font-size: 0.75rem; background: #e8f5e9; padding: 4px 10px; border-radius: 20px; color: #2d6a4f; font-weight: 600;">
-                        Live Satellite View
+                        {{ all_farms | length }} {{ 'Farm' if (all_farms | length) == 1 else 'Farms' }} &middot; Live Satellite View
                     </span>
                 </div>
+
+                {% if farm %}
+                <form id="rename-farm-form" action="/farm/{{ farm.id }}/rename" method="POST" style="display:none; gap:8px; margin-bottom:1rem; align-items:center;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <input type="text" name="farm_name" value="{{ farm.name }}" maxlength="100" required aria-label="New farm name"
+                           style="flex: 1; padding: 0.55rem 0.85rem; border: 1px solid #cbd5e1; border-radius: 10px; font-family: inherit; font-size: 0.9rem;">
+                    <button type="submit" class="btn-jump" style="background: #2d6a4f; color: white; padding: 0.55rem 1rem;">Save</button>
+                    <button type="button" class="btn-jump" style="background: #f1f5f9; color: #475569; padding: 0.55rem 0.9rem;" onclick="toggleRenameForm()">Cancel</button>
+                </form>
+                {% endif %}
 
                 <!-- NEW: Map Search Bar -->
                 <div style="display: flex; gap: 10px; margin-bottom: 1rem;">
                     <div style="position: relative; flex: 1;">
                         <i class="ph-bold ph-magnifying-glass" style="position: absolute; left: 12px; top: 50%; transform: translateY(-50%); color: #64748b;"></i>
-                        <input type="text" id="location-search" placeholder="Search city or state (e.g., Punjab, Visakhapatnam)..." 
+                        <input type="text" id="location-search" aria-label="Search city or state" placeholder="Search city or state (e.g., Punjab, Visakhapatnam)..." 
                                style="width: 100%; box-sizing: border-box; padding: 0.8rem 1rem 0.8rem 2.5rem; border: 1px solid #cbd5e1; border-radius: 12px; font-family: inherit; font-size: 0.9rem;">
                     </div>
                     <button onclick="flyToLocation()" class="btn-jump" style="background: #1b4332; color: white; border: none; padding: 0 1.5rem; border-radius: 12px; cursor: pointer;">
@@ -185,7 +190,7 @@
                 <div style="padding: 1.5rem; background: #f0fdf4; border-radius: 18px; display: flex; align-items: center; gap: 1rem;">
                     <i class="ph-fill ph-satellite-lite" style="font-size: 2.5rem; color: #2d6a4f;"></i>
                     <div>
-                        <h4 style="margin:0; color: #1b4332;">Vegetation Health (NDVI)</h4>
+                        <h2 style="margin:0; color: #1b4332; font-size: 1rem; font-weight: 700;">Vegetation Health (NDVI)</h2>
                         <p style="margin:0; font-size: 1.5rem; font-weight: 700; color: #2d6a4f;">
                             {{ ndvi_val }} — {% if ndvi_val >= 0.55 %}Healthy Growth{% else %}Stress Detected{% endif %}
                         </p>
@@ -202,40 +207,48 @@
                 
                 {% set moisture_val = sensors.soil_moisture | default(50) | float %}
                 <div style="text-align: center; margin-bottom: 2rem;">
-                    <p style="color: #6b7280; margin:0;">Real-time Soil Moisture</p>
-                    <h1 id="live-moisture-text" style="font-size: 4rem; color: #2d6a4f; margin:0;">{{ moisture_val }}%</h1>
+                    <p style="color: #6b7280; margin:0;">Soil Moisture ({% if farm %}Simulated Telemetry{% else %}Estimated{% endif %})</p>
+                    <p id="live-moisture-text" style="font-size: 4rem; font-weight: 700; color: #2d6a4f; margin:0; line-height: 1.2;">{{ moisture_val }}%</p>
                 </div>
 
                 <div style="display: grid; grid-template-columns: repeat(5, 1fr); gap: 1rem;">
-                    <div class="metric-badge"><small style="display:block; color: #6b7280;">Nitrogen</small><strong>{{ sensors.nitrogen }}</strong></div>
-                    <div class="metric-badge"><small style="display:block; color: #6b7280;">Phosphorus</small><strong>{{ sensors.phosphorus }}</strong></div>
-                    <div class="metric-badge"><small style="display:block; color: #6b7280;">Potassium</small><strong>{{ sensors.potassium }}</strong></div>
+                    <div class="metric-badge"><small style="display:block; color: #6b7280;">Nitrogen (Est.)</small><strong>{{ sensors.nitrogen }}</strong></div>
+                    <div class="metric-badge"><small style="display:block; color: #6b7280;">Phosphorus (Est.)</small><strong>{{ sensors.phosphorus }}</strong></div>
+                    <div class="metric-badge"><small style="display:block; color: #6b7280;">Potassium (Est.)</small><strong>{{ sensors.potassium }}</strong></div>
 
                     <div class="metric-badge" style="background: #e8f5e9; border: 1px solid #2d6a4f;">
                         <small style="display:block; color: #2d6a4f; font-weight:bold;">Est. Yield</small>
                         <strong style="color: #1b4332;">{{ projected_yield }} t/ha</strong>
                     </div>
 
-                    <div class="metric-badge" style="background: {% if sustainability.status == 'High Efficiency' %}#dcfce7{% elif sustainability.status == 'Average' %}#fef3c7{% else %}#fee2e2{% endif %}; border: 1px solid {% if sustainability.status == 'High Efficiency' %}#16a34a{% elif sustainability.status == 'Average' %}#d97706{% else %}#dc2626{% endif %};">
-                        <small style="display:block; color: #475569; font-weight:bold;">Water Efficiency</small>
-                        <strong style="color: #0f172a;">{{ sustainability.wue_score }} <span style="font-size: 0.7rem; color: #64748b;">kg/m³</span></strong>
-                        <span style="display: block; font-size: 0.7rem; margin-top: 4px; font-weight: bold; color: {% if sustainability.status == 'High Efficiency' %}#16a34a{% elif sustainability.status == 'Average' %}#d97706{% else %}#dc2626{% endif %};">
-                            {{ sustainability.status }}
+                    {% set wue_status = sustainability.status %}
+                    {% set wue_is_pending = (wue_status == 'Pending') or (sustainability.wue_score == 'N/A') %}
+                    {% set wue_bg = '#f1f5f9' if wue_is_pending else ('#dcfce7' if wue_status == 'High Efficiency' else ('#fef3c7' if wue_status == 'Average' else '#fee2e2')) %}
+                    {% set wue_border = '#cbd5e1' if wue_is_pending else ('#16a34a' if wue_status == 'High Efficiency' else ('#d97706' if wue_status == 'Average' else '#dc2626')) %}
+                    {% set wue_text = '#334155' if wue_is_pending else ('#166534' if wue_status == 'High Efficiency' else ('#92400e' if wue_status == 'Average' else '#991b1b')) %}
+                    <div class="metric-badge" style="background: {{ wue_bg }}; border: 1px solid {{ wue_border }};">
+                        <small style="display:block; color: #334155; font-weight:bold;">Water Efficiency</small>
+                        <strong style="color: #0f172a;">{{ sustainability.wue_score }}{% if sustainability.wue_score != 'N/A' %} <span style="font-size: 0.7rem; color: #475569;">kg/m³</span>{% endif %}</strong>
+                        <span style="display: block; font-size: 0.7rem; margin-top: 4px; font-weight: bold; color: {{ wue_text }};">
+                            {{ wue_status }}
                         </span>
                     </div>
 
                 </div>
 
                 <canvas id="moistureChart" style="margin-top: 2rem;"></canvas>
+                <p class="telemetry-note">
+                    Telemetry note: Soil moisture for saved farms is simulated telemetry, and NPK values are crop baseline estimates (not physical sensor readings).
+                </p>
             </div>
 
             {% if ndvi_val > 0.1 and ndvi_val < 0.55 %}
-            <div class="fusion-alert" style="background: #fee2e2; border: 2px solid #ef4444; padding: 20px; border-radius: 24px; text-align: center;">
-                <h3 style="color: #991b1b; margin-top: 0;"><i class="ph-fill ph-warning"></i> Biological Stress Alert</h3>
+            <div class="fusion-alert" style="background: #fee2e2; border: 2px solid #dc2626; padding: 20px; border-radius: 24px; text-align: center;">
+                <h2 style="color: #991b1b; margin-top: 0; font-size: 1.17rem;"><i class="ph-fill ph-warning"></i> Biological Stress Alert</h2>
                 <p style="color: #7f1d1d; font-size: 0.95rem; line-height: 1.4; margin-bottom: 15px;">
                     NDVI health is low (<b>{{ ndvi_val }}</b>). A vision scan is advised to rule out disease.
                 </p>
-                <a href="/disease-check" class="btn-jump" style="background: #ef4444; color: white; border: none; display: inline-block;">Scan Crop Leaf →</a>
+                <a href="/disease-check" class="btn-jump" style="background: #b91c1c; color: white; border: none; display: inline-block;">Scan Crop Leaf →</a>
             </div>
             {% endif %}
 
@@ -244,9 +257,9 @@
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1.5rem;">
                     
                     <div style="display: flex; flex-direction: column; gap: 4px;">
-                        <h3 style="color: #b45309; margin: 0; display: flex; align-items: center; gap: 0.5rem;">
+                        <h2 style="color: #b45309; margin: 0; font-size: 1.17rem; display: flex; align-items: center; gap: 0.5rem;">
                             <i class="ph-fill ph-brain"></i> True Fusion AI
-                        </h3>
+                        </h2>
                         {% if farm %}
                         <a href="/farm/{{ farm.id }}/registry" style="font-size: 0.8rem; color: #92400e; text-decoration: underline;">
                             View Risk Registry
@@ -254,23 +267,66 @@
                         {% endif %}
                     </div>
                     
+                    {% set is_non_wheat_farm = farm and farm.crop_type != 'Wheat' %}
+                    {% if is_non_wheat_farm %}
+                    <label for="leaf-upload" class="btn-jump" aria-disabled="true" title="Leaf disease scanning is currently supported for Wheat farms only." style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; cursor: not-allowed; padding: 6px 12px; font-size: 0.8rem; border-radius: 8px;">
+                        <i class="ph-bold ph-lock-simple" aria-hidden="true"></i> Wheat Only
+                    </label>
+                    <input type="file" id="leaf-upload" style="display: none;" accept="image/*" disabled onchange="runFusionScan(this)">
+                    {% else %}
                     <label for="leaf-upload" class="btn-jump" style="background: #b45309; color: white; cursor: pointer; padding: 6px 12px; font-size: 0.8rem; border-radius: 8px;">
                         <i class="ph-bold ph-camera"></i> Scan Leaf
                     </label>
                     <input type="file" id="leaf-upload" style="display: none;" accept="image/*" onchange="runFusionScan(this)">
+                    {% endif %}
                 </div>
 
                 <div id="fusion-loading" style="display: none; color: #b45309; font-weight: bold; margin-bottom: 10px;">
                     <i class="ph-bold ph-spinner-gap" style="animation: spin 1s linear infinite;"></i> Running Tri-Modal Analysis...
                 </div>
                 
-                <p id="ai-advice" style="margin:0; font-size: 0.95rem; color: #92400e; line-height: 1.6; transition: 0.3s;">
+                <div id="ai-advice" style="margin:0; font-size: 0.95rem; color: #92400e; line-height: 1.6; transition: 0.3s;">
                     {{ ai_advice }}
+                </div>
+                <p id="ai-disclaimer" class="ai-disclaimer">
+                    Not agriculturally validated — verify before taking field action.
                 </p>
             </div>
             
         </div>
     </main>
+
+    <div class="modal-overlay" id="modal-overlay"></div>
+    <div id="registration-modal">
+        <h2 style="margin-top:0; color: #1b4332; font-size: 1.17rem;"><i class="ph-fill ph-plus-circle"></i> Register This Farm</h2>
+        <p style="font-size: 0.85rem; color: #475569; margin-bottom: 1.5rem;">Give your field a name to save it to your account dashboard.</p>
+        
+        <form action="/add-farm" method="POST">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <input type="hidden" name="lat" id="form-lat">
+            <input type="hidden" name="lon" id="form-lon">
+            <input type="hidden" name="boundary" id="form-boundary">
+            
+            <div class="form-group">
+                <label for="reg-farm-name">Farm Name</label>
+                <input id="reg-farm-name" type="text" name="farm_name" placeholder="e.g. North Paddy Plot" required>
+            </div>
+            
+            <div class="form-group">
+                <label for="reg-crop-type">Crop Type</label>
+                <select id="reg-crop-type" name="crop_type">
+                    <option value="Wheat" {% if current_crop == 'Wheat' %}selected{% endif %}>Wheat</option>
+                    <option value="Paddy" {% if current_crop == 'Paddy' %}selected{% endif %}>Paddy</option>
+                    <option value="Cotton" {% if current_crop == 'Cotton' %}selected{% endif %}>Cotton</option>
+                </select>
+            </div>
+
+            <div style="display: flex; gap: 10px; margin-top: 2rem;">
+                <button type="button" class="btn-jump" style="background: #f1f5f9; color: #475569; flex: 1;" onclick="closeModal()">Cancel</button>
+                <button type="submit" class="btn-jump" style="background: #2d6a4f; color: white; flex: 2;">Save Farm</button>
+            </div>
+        </form>
+    </div>
     
 
     <footer>
@@ -282,23 +338,35 @@
     
     
     <script>
-        const lat = parseFloat("{{ lat }}") || 16.3067;
-        const lon = parseFloat("{{ lon }}") || 80.4365;
-        const ndviColor = '{{ ndvi_color }}';
+        const lat = parseFloat({{ lat | default(16.3067) | tojson }}) || 16.3067;
+        const lon = parseFloat({{ lon | default(80.4365) | tojson }}) || 80.4365;
+        const ndviColor = {{ ndvi_color | tojson }};
 
         // --- PUSH NOTIFICATION ENGINE ---
         function showToast(title, message, type = 'danger') {
             const container = document.getElementById('toast-container');
             const toast = document.createElement('div');
-            toast.className = `toast-card ${type}`;
+            const toastType = type === 'warning' ? 'warning' : 'danger';
+            toast.className = `toast-card ${toastType}`;
             
-            const iconColor = type === 'warning' ? '#f59e0b' : '#ef4444';
-            toast.innerHTML = `
-                <div class="toast-title">
-                    <i class="ph-fill ph-warning-circle" style="color: ${iconColor}; font-size: 1.2rem;"></i> ${title}
-                </div>
-                <p class="toast-msg">${message}</p>
-            `;
+            const iconColor = toastType === 'warning' ? '#f59e0b' : '#ef4444';
+            const titleEl = document.createElement('div');
+            titleEl.className = 'toast-title';
+
+            const iconEl = document.createElement('i');
+            iconEl.className = 'ph-fill ph-warning-circle';
+            iconEl.style.color = iconColor;
+            iconEl.style.fontSize = '1.2rem';
+
+            titleEl.appendChild(iconEl);
+            titleEl.appendChild(document.createTextNode(' ' + String(title)));
+
+            const msgEl = document.createElement('p');
+            msgEl.className = 'toast-msg';
+            msgEl.textContent = String(message);
+
+            toast.appendChild(titleEl);
+            toast.appendChild(msgEl);
             
             container.appendChild(toast);
             
@@ -370,24 +438,41 @@
         const boundaryDataRaw = boundaryElement ? boundaryElement.value : "";
         
         if (boundaryDataRaw) {
-            const boundaryGeoJSON = JSON.parse(boundaryDataRaw);
-            const farmLayer = L.geoJSON(boundaryGeoJSON, {
-                style: { color: '#f59e0b', weight: 6, fillColor: '#fcd34d', fillOpacity: 0.6 }
-            }).addTo(map).bindPopup("<b>{{ farm.name if farm else 'Farm' }}</b><br>NDVI: {{ ndvi_val }}");
-            
-            map.fitBounds(farmLayer.getBounds(), { padding: [50, 50] });
+            try {
+                const boundaryGeoJSON = JSON.parse(boundaryDataRaw);
+                const popupContent = document.createElement('div');
+                const farmTitle = document.createElement('b');
+                farmTitle.textContent = {{ (farm.name if farm else 'Farm') | tojson }};
+                popupContent.appendChild(farmTitle);
+                popupContent.appendChild(document.createElement('br'));
+                popupContent.appendChild(document.createTextNode('NDVI: ' + String({{ ndvi_val | tojson }})));
 
-            setTimeout(() => {
-                farmLayer.setStyle({ color: ndviColor, weight: 3, fillColor: ndviColor, fillOpacity: 0.25, transition: 'all 1s ease' });
-            }, 2500);
+                const farmLayer = L.geoJSON(boundaryGeoJSON, {
+                    style: { color: '#f59e0b', weight: 6, fillColor: '#fcd34d', fillOpacity: 0.6 }
+                }).addTo(map).bindPopup(popupContent);
+                
+                map.fitBounds(farmLayer.getBounds(), { padding: [50, 50] });
+
+                setTimeout(() => {
+                    farmLayer.setStyle({ color: ndviColor, weight: 3, fillColor: ndviColor, fillOpacity: 0.25, transition: 'all 1s ease' });
+                }, 2500);
+            } catch (err) {
+                console.error("Invalid boundary GeoJSON:", err);
+            }
         } else {
             L.circle([lat, lon], { color: ndviColor, fillColor: ndviColor, fillOpacity: 0.25, radius: 500 }).addTo(map).bindPopup("<b>Satellite Zone</b>");
             L.marker([lat, lon]).addTo(map);
         }
 
         // --- DRAW EVENTS ---
+        let pendingDrawnLayer = null;
+
         map.on('pm:create', (e) => {
+            if (pendingDrawnLayer) {
+                pendingDrawnLayer.remove();
+            }
             const layer = e.layer;
+            pendingDrawnLayer = layer;
             const center = layer.getBounds().getCenter();
             document.getElementById('form-lat').value = center.lat.toFixed(6);
             document.getElementById('form-lon').value = center.lng.toFixed(6);
@@ -399,12 +484,26 @@
         function closeModal() {
             document.getElementById('modal-overlay').style.display = 'none';
             document.getElementById('registration-modal').style.display = 'none';
-            map.eachLayer((layer) => { if (layer instanceof L.Polygon && !layer._url) { layer.remove(); } });
+            if (pendingDrawnLayer) {
+                pendingDrawnLayer.remove();
+                pendingDrawnLayer = null;
+            }
+        }
+
+        function toggleRenameForm() {
+            const form = document.getElementById('rename-farm-form');
+            if (!form) return;
+            const show = form.style.display === 'none' || !form.style.display;
+            form.style.display = show ? 'flex' : 'none';
+            if (show) {
+                const input = form.querySelector('input[name="farm_name"]');
+                if (input) { input.focus(); input.select(); }
+            }
         }
 
         map.on('click', function(e) {
             if (!map.pm.globalDrawModeEnabled()) {
-                window.location.href = `/dashboard?lat=${e.latlng.lat.toFixed(4)}&lon=${e.latlng.lng.toFixed(4)}&crop={{ current_crop }}`;
+                window.location.href = `/dashboard?lat=${e.latlng.lat.toFixed(4)}&lon=${e.latlng.lng.toFixed(4)}&crop=${encodeURIComponent({{ (current_crop or '') | tojson }})}`;
             }
         });
 
@@ -439,14 +538,22 @@
         });
         
         // --- POLLING ENGINE ---
-        const currentFarmId = "{{ farm.id if farm else '' }}";
+        const currentFarmId = {{ (farm.id | string if farm else '') | tojson }};
+        const isNonWheatFarm = {{ (true if (farm and farm.crop_type != 'Wheat') else false) | tojson }};
 
         if (currentFarmId) {
-            setInterval(() => {
+            const pollTimer = setInterval(() => {
                 fetch(`/api/farm/${currentFarmId}/latest`)
-                    .then(r => r.json())
+                    .then(r => {
+                        if (!r.ok) {
+                            if (r.status === 401) clearInterval(pollTimer);
+                            return null;
+                        }
+                        return r.json();
+                    })
                     .then(data => {
-                        if (data.moisture) {
+                        if (!data) return;
+                        if (data.moisture !== undefined && data.moisture !== null) {
                             const textElement = document.getElementById('live-moisture-text');
                             if (textElement) textElement.innerText = data.moisture + '%';
 
@@ -479,45 +586,183 @@
         }
 
         // --- FUSION SCAN ---
+        const FUSION_STATUS_META = {
+            success: {
+                label: "AI Advice — Grounded in KB",
+                cls: "fusion-badge-success"
+            },
+            empty_evidence: {
+                label: "No KB Evidence Found — No AI Advice Generated",
+                cls: "fusion-badge-empty_evidence"
+            },
+            no_store: {
+                label: "Knowledge Base Unavailable",
+                cls: "fusion-badge-no_store"
+            },
+            provider_error: {
+                label: "AI Provider Unavailable",
+                cls: "fusion-badge-provider_error"
+            },
+            vision_error: {
+                label: "Vision Analysis Failed — Not Saved",
+                cls: "fusion-badge-vision_error"
+            },
+            unsupported_crop: {
+                label: "Unsupported Crop — Wheat Only",
+                cls: "fusion-badge-unsupported_crop"
+            }
+        };
+
+        function renderFusionResult(data, httpStatus, isOk) {
+            const adviceEl = document.getElementById('ai-advice');
+            if (!adviceEl) return;
+
+            const payload = (data && typeof data === 'object') ? data : {};
+            const rawStatus = typeof payload.status === 'string' ? payload.status : '';
+            const hasKnownStatus = Object.prototype.hasOwnProperty.call(FUSION_STATUS_META, rawStatus);
+
+            let badgeLabel;
+            let badgeClass;
+            if (hasKnownStatus) {
+                badgeLabel = FUSION_STATUS_META[rawStatus].label;
+                badgeClass = FUSION_STATUS_META[rawStatus].cls;
+            } else if (!isOk) {
+                badgeClass = 'fusion-badge-error';
+                if (httpStatus === 401) {
+                    badgeLabel = 'Authentication Required (401)';
+                } else if (httpStatus === 400) {
+                    badgeLabel = 'Invalid Scan Request (400)';
+                } else if (httpStatus === 422) {
+                    badgeLabel = 'Unsupported Crop — Wheat Only';
+                    badgeClass = 'fusion-badge-unsupported_crop';
+                } else if (httpStatus === 502) {
+                    badgeLabel = 'Vision Analysis Failed — Not Saved';
+                } else if (httpStatus === 500) {
+                    badgeLabel = 'Server Error — Not Saved (500)';
+                } else {
+                    badgeLabel = `Scan Failed (HTTP ${httpStatus})`;
+                }
+            } else {
+                badgeLabel = 'AI Provider Unavailable';
+                badgeClass = 'fusion-badge-provider_error';
+            }
+
+            const nodes = [];
+
+            const badge = document.createElement('span');
+            badge.className = `fusion-status-badge ${badgeClass}`;
+            badge.textContent = badgeLabel;
+            nodes.push(badge);
+
+            if (payload.disease !== null && payload.disease !== undefined && String(payload.disease).trim() !== '') {
+                const diseaseLine = document.createElement('p');
+                diseaseLine.className = 'fusion-disease-line';
+                const diseaseName = String(payload.disease);
+                if (typeof payload.confidence === 'number' && Number.isFinite(payload.confidence)) {
+                    diseaseLine.textContent = `${diseaseName} (${payload.confidence.toFixed(1)}%)`;
+                } else {
+                    diseaseLine.textContent = diseaseName;
+                }
+                nodes.push(diseaseLine);
+            }
+
+            const bodyText = !isOk
+                ? (payload.error || payload.advice || 'Scan request failed. Please try again.')
+                : (payload.advice || payload.error || 'No advice returned.');
+            const bodyEl = document.createElement('p');
+            bodyEl.className = 'fusion-advice-body';
+            bodyEl.textContent = String(bodyText);
+            nodes.push(bodyEl);
+
+            if (Array.isArray(payload.sources) && payload.sources.length > 0) {
+                const sourcesWrap = document.createElement('div');
+                sourcesWrap.className = 'fusion-sources';
+
+                const sourcesLabel = document.createElement('span');
+                sourcesLabel.className = 'fusion-sources-label';
+                sourcesLabel.textContent = 'Knowledge Base Sources';
+
+                const list = document.createElement('ul');
+                list.className = 'fusion-sources-list';
+                for (const src of payload.sources) {
+                    if (src === null || src === undefined) continue;
+                    const item = document.createElement('li');
+                    item.textContent = String(src);
+                    list.appendChild(item);
+                }
+                if (list.childNodes.length > 0) {
+                    sourcesWrap.appendChild(sourcesLabel);
+                    sourcesWrap.appendChild(list);
+                    nodes.push(sourcesWrap);
+                }
+            }
+
+            adviceEl.replaceChildren(...nodes);
+        }
+
         function runFusionScan(input) {
             if (!currentFarmId) {
                 alert("Please select a registered farm first!");
                 return;
             }
-            if (!input.files[0]) return;
+            if (isNonWheatFarm) {
+                renderFusionResult(
+                    {
+                        status: "unsupported_crop",
+                        advice: "Leaf disease fusion scanning is currently supported for Wheat only."
+                    },
+                    422,
+                    false
+                );
+                if (input) input.value = '';
+                return;
+            }
+            if (!input.files || !input.files[0]) return;
 
             const formData = new FormData();
             formData.append("file", input.files[0]);
 
-            document.getElementById('fusion-loading').style.display = 'block';
-            document.getElementById('ai-advice').style.opacity = '0.3';
+            const loadingEl = document.getElementById('fusion-loading');
+            const adviceEl = document.getElementById('ai-advice');
+            loadingEl.style.display = 'block';
+            adviceEl.style.opacity = '0.3';
+
+            const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+            const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
 
             fetch(`/api/farm/${currentFarmId}/fusion-scan`, {
                 method: "POST",
+                headers: csrfToken ? { "X-CSRFToken": csrfToken } : {},
                 body: formData
             })
-            .then(response => response.json())
-            .then(data => {
-                document.getElementById('fusion-loading').style.display = 'none';
-                document.getElementById('ai-advice').style.opacity = '1';
-
-                if (data.advice) {
-                    document.getElementById('ai-advice').innerHTML = `
-                        <span style="background: #ef4444; color: white; padding: 2px 8px; border-radius: 4px; font-weight: bold; font-size: 0.8rem;">
-                            VISION DIAGNOSIS: ${data.disease.toUpperCase()}
-                        </span><br><br>${data.advice}`;
+            .then(async response => {
+                let data = {};
+                try {
+                    data = await response.json();
+                } catch (_) {
+                    data = {};
                 }
+                loadingEl.style.display = 'none';
+                adviceEl.style.opacity = '1';
+                renderFusionResult(data, response.status, response.ok);
             })
-            .catch(err => {
-                document.getElementById('fusion-loading').style.display = 'none';
-                document.getElementById('ai-advice').style.opacity = '1';
-                alert("Scan failed. Check terminal for errors.");
+            .catch(() => {
+                loadingEl.style.display = 'none';
+                adviceEl.style.opacity = '1';
+                renderFusionResult(
+                    { error: "Scan request failed due to a network or server error." },
+                    0,
+                    false
+                );
+            })
+            .finally(() => {
+                input.value = '';
             });
         }
 
         {% if weather_alert and weather_alert.active %}
         setTimeout(() => {
-            showToast("{{ weather_alert.title }}", "{{ weather_alert.message }}", "{{ weather_alert.type }}");
+            showToast({{ (weather_alert.title or '') | string | tojson }}, {{ (weather_alert.message or '') | string | tojson }}, {{ (weather_alert.type or 'danger') | string | tojson }});
         }, 1500); 
         {% endif %}
 

@@ -15,7 +15,7 @@
             --bg-color: #f8fafc;
             --text-main: #334155;
             --text-dark: #0f172a;
-            --text-muted: #64748b;
+            --text-muted: #475569;
         }
 
         body { 
@@ -29,7 +29,7 @@
 
         .navbar { 
             display: flex; justify-content: space-between; align-items: center; 
-            padding: 1.2rem 5%; background: rgba(0, 0, 0, 0.4); backdrop-filter: blur(8px); 
+            padding: 1.2rem 5%; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(8px); 
             position: absolute; top: 0; left: 0; right: 0; z-index: 1000; 
             border-bottom: 1px solid rgba(255,255,255,0.15);
         }
@@ -80,9 +80,9 @@
         .farm-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 25px; }
         .farm-card {
             background: white; padding: 30px; border-radius: 20px; box-shadow: 0 10px 25px rgba(0,0,0,0.04); 
-            border-left: 6px solid var(--primary); transition: 0.3s; border: 1px solid #f1f5f9; border-left-width: 6px;
+            border: 1px solid #d1fae5; transition: 0.3s;
         }
-        .farm-card:hover { transform: translateY(-5px); box-shadow: 0 15px 35px rgba(0,0,0,0.08); }
+        .farm-card:hover { transform: translateY(-5px); box-shadow: 0 15px 35px rgba(0,0,0,0.08); border-color: var(--primary); }
         .farm-card h3 { margin: 0 0 15px; color: var(--text-dark); font-size: 1.5rem; font-weight: 800;}
         .crop-tag { background: var(--primary-light); color: var(--primary); padding: 8px 16px; border-radius: 50px; font-size: 0.9rem; font-weight: 700; display: inline-flex; align-items: center; gap: 6px;}
         .btn-load-farm { display: block; text-align: center; background: #f8fafc; color: var(--primary); text-decoration: none; padding: 14px; border-radius: 12px; font-weight: 700; margin-top: 25px; transition: 0.3s; border: 1px solid #e2e8f0;}
@@ -106,7 +106,7 @@
         .pillar-card:hover { box-shadow: 0 20px 40px rgba(0,0,0,0.06); transform: translateY(-5px); }
         .icon-bg { background: var(--primary-light); width: 60px; height: 60px; border-radius: 16px; display: flex; align-items: center; justify-content: center; margin-bottom: 20px;}
         .icon-bg i { font-size: 2rem; color: var(--primary); }
-        .pillar-card h3 { font-size: 1.3rem; font-weight: 800; color: var(--text-dark); margin-bottom: 12px;}
+        .pillar-card h2 { font-size: 1.3rem; font-weight: 800; color: var(--text-dark); margin: 0 0 12px;}
         .pillar-card p { color: var(--text-muted); font-size: 1rem; margin: 0; line-height: 1.6;}
 
         .showcase-section { max-width: 1200px; margin: 60px auto 100px; padding: 0 20px; }
@@ -143,7 +143,7 @@
         .timeline-grid { max-width: 1100px; margin: 0 auto; display: grid; grid-template-columns: repeat(4, 1fr); gap: 40px; position: relative;}
         .timeline-step { position: relative; z-index: 2;}
         .step-number { width: 60px; height: 60px; background: white; color: var(--primary-dark); border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: 800; margin: 0 auto 25px; box-shadow: 0 0 0 10px rgba(255, 255, 255, 0.1); }
-        .timeline-step h4 { font-size: 1.3rem; font-weight: 700; margin-bottom: 15px;}
+        .timeline-step h3 { font-size: 1.3rem; font-weight: 700; margin-bottom: 15px;}
         .timeline-step p { color: #d1fae5; font-size: 1rem; line-height: 1.6;}
         
         .timeline-grid::before { content: ''; position: absolute; top: 30px; left: 12%; right: 12%; height: 2px; background: rgba(255,255,255,0.2); z-index: 1;}
@@ -177,9 +177,12 @@
             <div class="auth-divider"></div>
 
             {% if current_user.is_authenticated %}
-                <span style="color: #cbd5e1; font-weight: bold;">{{ current_user.username }}</span>
+                <span style="color: #e2e8f0; font-weight: bold;">{{ current_user.username }}</span>
                 <a href="/dashboard" class="btn-nav-primary">Dashboard</a>
-                <a href="/logout" style="color: #fca5a5;">Logout</a>
+                <form action="/logout" method="POST" style="display: inline; margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" aria-label="Log out" style="background: none; border: none; color: #fecaca; font-weight: 600; font-size: 0.95rem; font-family: inherit; cursor: pointer; padding: 4px 6px;">Logout</button>
+                </form>
             {% else %}
                 <a href="/login">Sign In</a>
                 <a href="/register" class="btn-nav-primary">Create Account</a>
@@ -222,7 +225,7 @@
 
     <section class="farms-section">
         <h2 class="section-title">
-            <i class="ph-fill ph-farm" style="color: var(--primary);"></i> My Registered Farms
+            <i class="ph-fill ph-farm" style="color: var(--primary);"></i> My Registered Farms{% if current_user.is_authenticated %} ({{ farms | length }}){% endif %}
         </h2>
 
         {% if current_user.is_authenticated %}
@@ -261,18 +264,18 @@
     <section class="pillars-section">
         <div class="pillars-grid">
             <div class="pillar-card">
-                <div class="icon-bg"><i class="ph-fill ph-warning-octagon"></i></div>
-                <h3>Identify Risks Early</h3>
+                <div class="icon-bg"><i class="ph-fill ph-warning-octagon" aria-hidden="true"></i></div>
+                <h2>Identify Risks Early</h2>
                 <p>Pinpoint heat stress, frost warnings, and sudden moisture drops with real-time push notifications before they impact yield.</p>
             </div>
             <div class="pillar-card">
-                <div class="icon-bg"><i class="ph-fill ph-target"></i></div>
-                <h3>Simplify Analytics</h3>
+                <div class="icon-bg"><i class="ph-fill ph-target" aria-hidden="true"></i></div>
+                <h2>Simplify Analytics</h2>
                 <p>Turn complex satellite data, multispectral imagery, and thermodynamic equations into clear, actionable dashboards.</p>
             </div>
             <div class="pillar-card">
-                <div class="icon-bg"><i class="ph-fill ph-drop"></i></div>
-                <h3>Optimize Resources</h3>
+                <div class="icon-bg"><i class="ph-fill ph-drop" aria-hidden="true"></i></div>
+                <h2>Optimize Resources</h2>
                 <p>Track your Water Use Efficiency (WUE) and optimize irrigation to maximize harvest tonnage while saving resources.</p>
             </div>
         </div>
@@ -334,10 +337,12 @@
                     <li><i class="ph-bold ph-check"></i> Automated risk logging directly to your registry.</li>
                 </ul>
             </div>
-            <div class="mockup-container">
-                <img src="https://images.unsplash.com/photo-1592982537447-6f2305c8e41e?auto=format&fit=crop&w=1000&q=80" alt="Agronomist checking leaf" class="mockup-img">
+            <div class="mockup-container" style="background: linear-gradient(135deg, #064e3b 0%, #1b4332 55%, #14532d 100%); height: 450px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; color: #ecfdf5; padding: 32px 32px 104px; box-sizing: border-box; text-align: center;">
+                <i class="ph-duotone ph-scan" aria-hidden="true" style="font-size: 5.5rem; color: #6ee7b7;"></i>
+                <div style="font-size: 1.35rem; font-weight: 700; letter-spacing: -0.01em;">Tri-Modal Leaf &amp; KB Diagnostics</div>
+                <div style="font-size: 0.95rem; color: #d1fae5; max-width: 340px;">ResNet-50 vision classification paired with local ChromaDB citations and explicit failure statuses.</div>
                 <div class="floating-badge badge-bottom-left">
-                    <i class="ph-fill ph-shield-check" style="color: #8b5cf6;"></i> Scan Complete: No Pathogens
+                    <i class="ph-fill ph-shield-check" aria-hidden="true" style="color: #6d28d9;"></i> Scan Complete: Grounded &amp; Unvalidated
                 </div>
             </div>
         </div>
@@ -348,22 +353,22 @@
         <div class="timeline-grid">
             <div class="timeline-step">
                 <div class="step-number">1</div>
-                <h4>Map Your Field</h4>
+                <h3>Map Your Field</h3>
                 <p>Search your location and draw your farm's boundary to establish a digital twin.</p>
             </div>
             <div class="timeline-step">
                 <div class="step-number">2</div>
-                <h4>Monitor Remotely</h4>
+                <h3>Monitor Remotely</h3>
                 <p>Check the dashboard for live NDVI, simulated soil moisture, and weather alerts.</p>
             </div>
             <div class="timeline-step">
                 <div class="step-number">3</div>
-                <h4>Scan for Risks</h4>
+                <h3>Scan for Risks</h3>
                 <p>Upload leaf images when anomalies appear to get instant AI diagnostics.</p>
             </div>
             <div class="timeline-step">
                 <div class="step-number">4</div>
-                <h4>Optimize Harvest</h4>
+                <h3>Optimize Harvest</h3>
                 <p>Use the GDD and Water Efficiency scores to perfectly time your irrigation and harvest.</p>
             </div>
         </div>

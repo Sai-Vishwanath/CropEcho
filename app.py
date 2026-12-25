@@ -1,18 +1,26 @@
-from flask import Flask, render_template, request, redirect, url_for
+from flask import Flask, abort, render_template, request, redirect, url_for, session, send_from_directory, jsonify
+from functools import wraps
+import hmac
+import math
 import os
+import re
+import secrets
+import sqlite3
+import uuid
 import json
+from PIL import Image, UnidentifiedImageError
+from sqlalchemy import event, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.exc import IntegrityError
+from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
-from groq import Groq
 from datetime import datetime, timezone
 from inference.predict_disease import predict_wheat_disease
 from inference.predict_grain import predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
 from flask_sqlalchemy import SQLAlchemy
-from datetime import datetime
-from flask import jsonify 
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
-from flask import flash # Add flash to your existing flask imports
 from rag_engine import get_rag_advice
 
 # Load the environment variables from the .env file
@@ -22,20 +30,123 @@ app = Flask(__name__)
 
 # --- CONFIGURATION (SECURE VERSION) ---
 # We use os.getenv to pull the keys from your hidden .env file
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 AGRO_API_KEY = os.getenv("AGRO_API_KEY")
-app.secret_key = os.getenv("SECRET_KEY")
+secret_key = os.getenv("SECRET_KEY")
+if not secret_key:
+    raise RuntimeError("SECRET_KEY environment variable must be set")
+app.secret_key = secret_key
 WEATHER_API_KEY = os.getenv("OPENWEATHER_API_KEY")
 
-client = Groq(api_key=GROQ_API_KEY)
+app.config.update(
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    SESSION_COOKIE_SECURE=os.getenv("SESSION_COOKIE_SECURE", "0") == "1",
+)
 
-UPLOAD_FOLDER = os.path.join('static', 'uploads')
+app.config['MAX_CONTENT_LENGTH'] = 10 * 1024 * 1024  # 10 MB upload cap
+UPLOAD_FOLDER = os.path.join(app.instance_path, 'uploads')
 app.config['UPLOAD_FOLDER'] = UPLOAD_FOLDER
 os.makedirs(UPLOAD_FOLDER, exist_ok=True)
+
+Image.MAX_IMAGE_PIXELS = 25_000_000
+
+_ALLOWED_IMAGE_EXTENSIONS = {'.png', '.jpg', '.jpeg', '.webp'}
+_EXT_TO_IMAGE_FORMATS = {
+    '.png': {'PNG'},
+    '.jpg': {'JPEG'},
+    '.jpeg': {'JPEG'},
+    '.webp': {'WEBP'},
+}
+_STORED_IMAGE_RE = re.compile(r'^[0-9a-f]{32}\.(?:png|jpg|jpeg|webp)$')
+
+
+def _safe_unlink(path):
+    if not path:
+        return
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def _has_valid_image_header(header):
+    if header.startswith(b'\x89PNG\r\n\x1a\n'):
+        return True
+    if header.startswith(b'\xff\xd8\xff'):
+        return True
+    if len(header) >= 12 and header[:4] == b'RIFF' and header[8:12] == b'WEBP':
+        return True
+    return False
+
+
+def _user_upload_dir(owner_id):
+    user_dir = os.path.join(app.config['UPLOAD_FOLDER'], f'user_{owner_id}')
+    os.makedirs(user_dir, exist_ok=True)
+    return user_dir
+
+
+def _save_validated_image(file_storage, owner_id):
+    raw_name = file_storage.filename or ''
+    safe_name = secure_filename(raw_name)
+    ext = os.path.splitext(safe_name)[1].lower()
+    if not safe_name or ext not in _ALLOWED_IMAGE_EXTENSIONS:
+        raise ValueError("Only PNG, JPG, JPEG, and WEBP images are allowed.")
+
+    stream = file_storage.stream
+    pos = stream.tell()
+    try:
+        header = stream.read(16)
+        if not _has_valid_image_header(header):
+            raise ValueError("Uploaded file is not a valid image.")
+        stream.seek(pos)
+        try:
+            with Image.open(stream) as img:
+                if img.format not in _EXT_TO_IMAGE_FORMATS[ext]:
+                    raise ValueError("Uploaded image format does not match file extension.")
+                img.load()
+        except (UnidentifiedImageError, OSError, Image.DecompressionBombError) as e:
+            raise ValueError("Uploaded file is not a valid or safe image.") from e
+    finally:
+        stream.seek(pos)
+
+    stored_name = f"{uuid.uuid4().hex}{ext}"
+    filepath = os.path.join(_user_upload_dir(owner_id), stored_name)
+    file_storage.save(filepath)
+    return filepath, stored_name
+
+
+@app.after_request
+def set_security_headers(response):
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.errorhandler(413)
+def file_too_large(_err):
+    if request.path.startswith('/api/'):
+        return jsonify({"error": "File too large (max 10 MB)"}), 413
+    return "File too large (max 10 MB)", 413
+
+
+@app.route('/uploads/<filename>')
+@login_required
+def serve_uploaded_image(filename):
+    if not _STORED_IMAGE_RE.fullmatch(filename):
+        abort(404)
+    user_dir = os.path.join(app.config['UPLOAD_FOLDER'], f'user_{current_user.id}')
+    return send_from_directory(user_dir, filename)
 
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///cropecho.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 db = SQLAlchemy(app)
+
+@event.listens_for(Engine, "connect")
+def _enable_sqlite_foreign_keys(dbapi_connection, _connection_record):
+    if isinstance(dbapi_connection, sqlite3.Connection):
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.close()
+
 
 # --- SECURITY SETUP ---
 login_manager = LoginManager()
@@ -45,7 +156,74 @@ login_manager.login_message_category = "error"
 
 @login_manager.user_loader
 def load_user(user_id):
-    return User.query.get(int(user_id))
+    if isinstance(user_id, bool):
+        return None
+    try:
+        uid = int(user_id)
+    except (TypeError, ValueError):
+        return None
+    if not (1 <= uid <= 2**63 - 1):
+        return None
+    return db.session.get(User, uid)
+
+# --- CSRF PROTECTION ---
+_CSRF_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
+_CSRF_EXEMPT_ENDPOINTS = {"receive_sensor_data"}  # Protected by X-Sensor-Token.
+
+
+def get_csrf_token():
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(32)
+        session["csrf_token"] = token
+    return token
+
+
+_SCAN_ADVICE_PREFIXES = (
+    ("[success] ", ("KB-Grounded (Unvalidated)", "status-green", "ph-book-open", "AI Agronomist Advice:")),
+    ("[empty_evidence] ", ("No KB Evidence", "status-amber", "ph-warning-circle", "System Note:")),
+    ("[no_store] ", ("KB Unavailable", "status-slate", "ph-database", "System Note:")),
+    ("[provider_error] ", ("AI Provider Unavailable", "status-red", "ph-cloud-slash", "System Note:")),
+)
+
+
+def format_scan_advice(raw_advice):
+    text_val = raw_advice if isinstance(raw_advice, str) else ""
+    for prefix, meta in _SCAN_ADVICE_PREFIXES:
+        if text_val.startswith(prefix):
+            return (*meta, text_val[len(prefix):])
+    return ("Legacy / Unclassified", "status-slate", "ph-info", "Recorded Note:", text_val)
+
+
+@app.context_processor
+def inject_csrf_token():
+    return {
+        "csrf_token": get_csrf_token,
+        "format_scan_advice": format_scan_advice,
+    }
+
+
+@app.before_request
+def enforce_csrf():
+    if request.method not in _CSRF_METHODS:
+        return None
+    if request.endpoint in _CSRF_EXEMPT_ENDPOINTS:
+        return None
+    # Keep unauthenticated API calls returning 401 from @api_login_required.
+    if request.path.startswith("/api/") and not current_user.is_authenticated:
+        return None
+    expected = session.get("csrf_token")
+    provided = request.form.get("csrf_token") or request.headers.get("X-CSRFToken")
+    if (
+        not expected
+        or not provided
+        or not isinstance(expected, str)
+        or not isinstance(provided, str)
+        or not hmac.compare_digest(expected.encode('utf-8'), provided.encode('utf-8'))
+    ):
+        if request.path.startswith("/api/"):
+            return jsonify({"error": "Invalid or missing CSRF token"}), 400
+        return "Invalid or missing CSRF token", 400
 
 # --- NEW RELATIONAL MODELS ---
 
@@ -53,7 +231,7 @@ class User(UserMixin, db.Model):
     id = db.Column(db.Integer, primary_key=True)
     username = db.Column(db.String(80), unique=True, nullable=False)
     password_hash = db.Column(db.String(256), nullable=False) # NEW: Encrypted password
-    farms = db.relationship('Farm', backref='owner', lazy=True)
+    farms = db.relationship('Farm', backref='owner', lazy=True, cascade='all, delete-orphan')
 
 class Farm(db.Model):
     id = db.Column(db.Integer, primary_key=True)
@@ -63,29 +241,48 @@ class Farm(db.Model):
     boundary_coords = db.Column(db.Text, nullable=True) 
     center_lat = db.Column(db.Float, nullable=False)
     center_lon = db.Column(db.Float, nullable=False)
-    user_id = db.Column(db.Integer, db.ForeignKey('user.id'), nullable=False)
-    # Relationship: One farm can have many health records
-    records = db.relationship('FieldRecord', backref='farm', lazy=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
+    # Relationships: deleting a farm cascades to its telemetry records and scans
+    records = db.relationship('FieldRecord', backref='farm', lazy=True, cascade='all, delete-orphan')
+    scans = db.relationship('ScanHistory', backref='farm', lazy=True, cascade='all, delete-orphan')
 
 class ScanHistory(db.Model):
+    __table_args__ = (
+        db.Index('ix_scan_history_farm_ts', 'farm_id', 'timestamp'),
+    )
     id = db.Column(db.Integer, primary_key=True)
-    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id'), nullable=False)
-    timestamp = db.Column(db.DateTime, default=datetime.utcnow)
+    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='CASCADE'), nullable=False)
+    timestamp = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
     disease = db.Column(db.String(100))
     advice = db.Column(db.Text)
 
 class FieldRecord(db.Model):
+    __table_args__ = (
+        db.Index('ix_field_record_farm_ts', 'farm_id', 'timestamp'),
+    )
     id = db.Column(db.Integer, primary_key=True)
     moisture = db.Column(db.Float)
     ndvi = db.Column(db.Float)
     advice = db.Column(db.Text)
     # Use the lambda function to ensure it generates a fresh UTC timestamp on every insert
     timestamp = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
-    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id'), nullable=False)
+    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='CASCADE'), nullable=False)
 
-# Create the database tables
-with app.app_context():
-    db.create_all()
+
+def init_db():
+    with app.app_context():
+        db.create_all()
+        if db.engine.dialect.name == 'sqlite':
+            with db.engine.begin() as conn:
+                conn.execute(text("PRAGMA journal_mode=WAL"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_field_record_farm_ts ON field_record (farm_id, timestamp)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_scan_history_farm_ts ON scan_history (farm_id, timestamp)"))
+
+
+@app.cli.command('init-db')
+def init_db_command():
+    init_db()
+    print("Database initialized.")
 
 @app.route('/')
 def index():
@@ -100,22 +297,37 @@ def index():
 @app.route('/register', methods=['GET', 'POST'])
 def register():
     if request.method == 'POST':
-        username = request.form.get('username')
-        password = request.form.get('password')
+        username = (request.form.get('username') or '').strip()
+        password = request.form.get('password') or ''
+
+        if not (1 <= len(username) <= 80):
+            return render_template('register.html', error="Username is required and must be 80 characters or fewer."), 400
+        if len(password) < 8 or len(password) > 256:
+            return render_template('register.html', error="Password must be between 8 and 256 characters."), 400
 
         # Check if user already exists
         if User.query.filter_by(username=username).first():
-            return jsonify({"error": "Username already exists!"}), 400
+            return render_template('register.html', error="Username already exists!"), 400
 
         # Create new user with HASHED password
         hashed_pw = generate_password_hash(password, method='pbkdf2:sha256')
         new_user = User(username=username, password_hash=hashed_pw)
         
-        db.session.add(new_user)
-        db.session.commit()
+        try:
+            db.session.add(new_user)
+            db.session.commit()
+        except IntegrityError:
+            db.session.rollback()
+            return render_template('register.html', error="Username already exists!"), 400
+        except Exception as e:
+            db.session.rollback()
+            print(f"Register DB error: {type(e).__name__}")
+            return render_template('register.html', error="Unable to create account right now. Please try again."), 500
         
-        # Log them in automatically after registering
+        # Rotate session and CSRF token on authentication
+        session.clear()
         login_user(new_user)
+        session['csrf_token'] = secrets.token_urlsafe(32)
         return redirect(url_for('dashboard'))
         
     return render_template('register.html')
@@ -123,62 +335,232 @@ def register():
 @app.route('/login', methods=['GET', 'POST'])
 def login():
     if request.method == 'POST':
-        username = request.form.get('username')
-        password = request.form.get('password')
+        username = (request.form.get('username') or '').strip()
+        password = request.form.get('password') or ''
         user = User.query.filter_by(username=username).first()
 
         # Verify the encrypted password
         if user and check_password_hash(user.password_hash, password):
+            session.clear()
             login_user(user)
+            session['csrf_token'] = secrets.token_urlsafe(32)
             return redirect(url_for('dashboard'))
         else:
-            return jsonify({"error": "Invalid username or password"}), 401
+            return render_template('login.html', error="Invalid username or password."), 401
 
     return render_template('login.html')
 
-@app.route('/logout')
+@app.route('/logout', methods=['POST'])
 @login_required
 def logout():
     logout_user()
+    session.clear()
     return redirect(url_for('index'))
+
+_ALLOWED_CROPS = {"Wheat", "Paddy", "Cotton"}
+_ALLOWED_GEOJSON_TYPES = {"Feature", "FeatureCollection", "Polygon", "MultiPolygon"}
+_MAX_BOUNDARY_BYTES = 50_000
+
+
+def _reject_constant(_val):
+    raise ValueError("Invalid JSON constant.")
+
+
+def _check_json_depth(raw_text, max_depth):
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in raw_text:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == '\\':
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        else:
+            if ch == '"':
+                in_string = True
+            elif ch in '{[':
+                depth += 1
+                if depth > max_depth:
+                    raise ValueError("JSON nesting depth exceeded.")
+            elif ch in '}]':
+                depth -= 1
+                if depth < 0:
+                    raise ValueError("Malformed JSON brackets.")
+
+
+def _parse_bounded_json(raw_text, max_bytes, max_depth):
+    if not isinstance(raw_text, str):
+        raise ValueError("Invalid JSON payload.")
+    if len(raw_text.encode('utf-8')) > max_bytes:
+        raise ValueError("JSON payload is too large.")
+    _check_json_depth(raw_text, max_depth)
+    try:
+        return json.loads(raw_text, parse_constant=_reject_constant)
+    except (json.JSONDecodeError, ValueError, RecursionError) as e:
+        raise ValueError("Invalid JSON payload.") from e
+
+
+def _is_valid_geojson_geometry(obj):
+    if not isinstance(obj, dict):
+        return False
+    if obj.get("type") not in {"Polygon", "MultiPolygon"}:
+        return False
+    coords = obj.get("coordinates")
+    return isinstance(coords, list) and len(coords) > 0
+
+
+def _is_valid_geojson(obj):
+    if not isinstance(obj, dict):
+        return False
+    gtype = obj.get("type")
+    if gtype in {"Polygon", "MultiPolygon"}:
+        return _is_valid_geojson_geometry(obj)
+    if gtype == "Feature":
+        return _is_valid_geojson_geometry(obj.get("geometry"))
+    if gtype == "FeatureCollection":
+        features = obj.get("features")
+        return (
+            isinstance(features, list)
+            and len(features) > 0
+            and all(
+                isinstance(f, dict)
+                and f.get("type") == "Feature"
+                and _is_valid_geojson_geometry(f.get("geometry"))
+                for f in features
+            )
+        )
+    return False
+
+
+def _validate_farm_name(raw_name):
+    farm_name = (raw_name or '').strip()
+    if not farm_name or len(farm_name) > 100:
+        return None, "Farm name is required and must be 100 characters or fewer."
+    return farm_name, None
+
 
 @app.route('/add-farm', methods=['POST'])
 @login_required # <--- Lock this down!
 def add_farm():
     data = request.form
-    
+    farm_name, name_error = _validate_farm_name(data.get('farm_name'))
+    if name_error:
+        return name_error, 400
+
+    crop_type = (data.get('crop_type') or '').strip()
+    if crop_type not in _ALLOWED_CROPS:
+        return "Invalid crop type.", 400
+
+    try:
+        center_lat = float(data.get('lat', ''))
+        center_lon = float(data.get('lon', ''))
+    except (TypeError, ValueError):
+        return "Valid numeric latitude and longitude are required.", 400
+
+    if not (math.isfinite(center_lat) and math.isfinite(center_lon)):
+        return "Latitude and longitude must be finite numbers.", 400
+    if not (-90.0 <= center_lat <= 90.0 and -180.0 <= center_lon <= 180.0):
+        return "Latitude or longitude is out of range.", 400
+
+    raw_boundary = (data.get('boundary') or '').strip()
+    boundary_coords = None
+    if raw_boundary:
+        try:
+            parsed = _parse_bounded_json(raw_boundary, _MAX_BOUNDARY_BYTES, 16)
+        except ValueError as e:
+            return f"Boundary must be valid GeoJSON: {e}", 400
+        if not isinstance(parsed, dict) or parsed.get("type") not in _ALLOWED_GEOJSON_TYPES or not _is_valid_geojson(parsed):
+            return "Boundary must be a valid GeoJSON Feature, FeatureCollection, Polygon, or MultiPolygon.", 400
+        try:
+            boundary_coords = json.dumps(parsed, allow_nan=False)
+        except ValueError:
+            return "Boundary contains invalid numeric values.", 400
+
     new_farm = Farm(
-        name=data.get('farm_name'),
-        crop_type=data.get('crop_type'),
-        center_lat=float(data.get('lat')),
-        center_lon=float(data.get('lon')),
-        boundary_coords=data.get('boundary'), 
+        name=farm_name,
+        crop_type=crop_type,
+        center_lat=center_lat,
+        center_lon=center_lon,
+        boundary_coords=boundary_coords,
         user_id=current_user.id # <--- Assign it to the logged-in user!
     )
-    db.session.add(new_farm)
-    db.session.commit()
+    try:
+        db.session.add(new_farm)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Add farm DB error: {type(e).__name__}")
+        return "Failed to save farm.", 500
     return redirect(url_for('dashboard', farm_id=new_farm.id))
+
+
+@app.route('/farm/<int:farm_id>/rename', methods=['POST'])
+@login_required
+def rename_farm(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+    new_name, name_error = _validate_farm_name(request.form.get('farm_name'))
+    if name_error:
+        return name_error, 400
+    try:
+        farm.name = new_name
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Rename farm DB error: {type(e).__name__}")
+        return "Failed to rename farm.", 500
+    return redirect(url_for('dashboard', farm_id=farm.id))
+
+def api_login_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        if not current_user.is_authenticated:
+            return jsonify({"error": "Authentication required"}), 401
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def get_owned_farm_or_404(farm_id):
+    # SQLite integer primary keys are signed 64-bit values.
+    if not 1 <= farm_id <= 2**63 - 1:
+        abort(404)
+    return Farm.query.filter_by(id=farm_id, user_id=current_user.id).first_or_404()
+
 
 @app.route('/dashboard')
 @login_required
 def dashboard():
-    # 1. Get the current user and their farms
-    user = current_user 
-    all_farms = user.farms if user.is_authenticated else []
-    farm_id = request.args.get('farm_id')
-    
-    # 2. Check if loading a specific farm profile or utilizing Free Explorer
-    if farm_id:
-        current_farm = Farm.query.get(farm_id)
+    selectors = request.args.getlist('farm_id')
+    if selectors:
+        if len(selectors) != 1 or not re.fullmatch(r'[0-9]{1,19}', selectors[0]):
+            abort(400)
+        farm_id = int(selectors[0])
+        # SQLite integer primary keys are signed 64-bit values.
+        if not 1 <= farm_id <= 2**63 - 1:
+            abort(400)
+        current_farm = get_owned_farm_or_404(farm_id)
         lat = current_farm.center_lat
         lon = current_farm.center_lon
         crop = current_farm.crop_type
         # Extract sowing date if it exists, otherwise fall back to baseline default
         sowing_date_str = current_farm.sowing_date.strftime("%Y-%m-%d") if getattr(current_farm, 'sowing_date', None) else "2026-01-15"
     else:
-        lat = round(float(request.args.get('lat', 16.3067)), 3)
-        lon = round(float(request.args.get('lon', 80.4365)), 3)
-        crop = request.args.get('crop', 'Wheat')
+        try:
+            raw_lat = float(request.args.get('lat', '16.3067'))
+            raw_lon = float(request.args.get('lon', '80.4365'))
+        except (TypeError, ValueError):
+            return "Valid numeric latitude and longitude are required.", 400
+        if not (math.isfinite(raw_lat) and math.isfinite(raw_lon)):
+            return "Latitude and longitude must be finite numbers.", 400
+        if not (-90.0 <= raw_lat <= 90.0 and -180.0 <= raw_lon <= 180.0):
+            return "Latitude or longitude is out of range.", 400
+        lat = round(raw_lat, 3)
+        lon = round(raw_lon, 3)
+        crop = (request.args.get('crop', 'Wheat') or '').strip()
+        if crop not in _ALLOWED_CROPS:
+            return "Invalid crop type.", 400
         current_farm = None
         sowing_date_str = "2026-01-15"
 
@@ -199,11 +581,12 @@ def dashboard():
         
         if latest_record:
             # Use the exact state written by the background pipeline (prevents the graph dive)
+            profile = CropEchoEngine._CROP_BASELINES.get(crop, CropEchoEngine._CROP_BASELINES["Wheat"])
             sensors = {
                 "soil_moisture": latest_record.moisture,
-                "nitrogen": 15.0,        # Baselines for UI rendering
-                "phosphorus": 11.2,
-                "potassium": 21.3
+                "nitrogen": profile["n"],
+                "phosphorus": profile["p"],
+                "potassium": profile["k"],
             }
             ndvi = latest_record.ndvi
             ai_advice = latest_record.advice if latest_record.advice else "System synchronized. Monitoring optimal growth conditions."
@@ -222,17 +605,7 @@ def dashboard():
         sensors = engine.generate_sensor_data()
         ndvi = engine.get_satellite_mock()
         history = []
-        
-        # Only query live LLM evaluations for unsaved coordinates to conserve API credits
-        try:
-            prompt = f"Act as an Indian Agronomist. Analyze structural state of {crop} at {lat}, {lon}. Moisture: {sensors['soil_moisture']}%, NDVI: {ndvi}. Provide a 2-sentence analytical summary."
-            completion = client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[{"role": "user", "content": prompt}]
-            )
-            ai_advice = completion.choices[0].message.content
-        except:
-            ai_advice = "Real-time AI consultant offline. Check regional agronomy updates manually."
+        ai_advice = "Explorer mode displays estimated weather and soil values. Register and select a Wheat farm to run Tri-Modal Fusion AI scans."
 
 
     current_moisture = sensors['soil_moisture']
@@ -257,7 +630,7 @@ def dashboard():
                            history_data=history_data,
                            history_labels=history_labels,
                            farm=current_farm,
-                           all_farms=all_farms,
+                           all_farms=current_user.farms,
                            weather_alert=weather_alert,
                            projected_yield=projected_yield,
                            sustainability=sustainability,
@@ -265,94 +638,158 @@ def dashboard():
                            stage_num=stage_num)
 
 @app.route('/disease-check', methods=['GET', 'POST'])
+@login_required
 def disease_check():
     if request.method == 'POST':
-        if 'file' not in request.files:
-            return redirect(request.url)
-        file = request.files['file']
-        if file.filename == '':
-            return redirect(request.url)
-        if file:
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
-            file.save(filepath)
-            
-            try:
-                disease, conf = predict_wheat_disease(filepath)
-                result_text = f"Identified: {disease.replace('_', ' ').title()} ({conf:.2f}% Confidence)"
-            except Exception as e:
-                result_text = f"Error running model: {e}"
-            
-            # Use only the filename for the template to keep paths clean
-            return render_template('disease_check.html', result=result_text, image_path=file.filename)
-            
+        file = request.files.get('file')
+        if not file or file.filename == '':
+            return render_template('disease_check.html', result=None, error="Please select an image file."), 400
+        try:
+            filepath, stored_name = _save_validated_image(file, current_user.id)
+        except ValueError as e:
+            return render_template('disease_check.html', result=None, error=str(e)), 400
+
+        try:
+            disease, conf = predict_wheat_disease(filepath)
+            result_text = f"Identified: {disease.replace('_', ' ').title()} ({conf:.2f}% Confidence)"
+        except Exception as e:
+            print(f"Disease vision error: {type(e).__name__}")
+            _safe_unlink(filepath)
+            return render_template(
+                'disease_check.html',
+                result=None,
+                error="Vision model failed to process the image. Please try again.",
+            ), 502
+
+        return render_template(
+            'disease_check.html',
+            result=result_text,
+            image_url=url_for('serve_uploaded_image', filename=stored_name),
+        )
+
     return render_template('disease_check.html', result=None)
 
 @app.route('/grain-check', methods=['GET', 'POST'])
+@login_required
 def grain_check():
     if request.method == 'POST':
-        if 'file' not in request.files:
-            return redirect(request.url)
-        file = request.files['file']
-        if file.filename == '':
-            return redirect(request.url)
-        if file:
-            filename = file.filename
-            filepath = os.path.join(app.config['UPLOAD_FOLDER'], filename)
-            file.save(filepath)
-            
-            try:
-                detections = predict_wheat_quality(filepath)
-                
-                healthy_count = sum(1 for d in detections if d['name'] == 'healthy seed')
-                bad_count = sum(1 for d in detections if d['name'] == 'bad seed')
-                impurity_count = sum(1 for d in detections if d['name'] == 'impurity')
-                
-                result_text = f"Analysis Complete: {healthy_count} Healthy, {bad_count} Bad, {impurity_count} Impurities."
-        
-                # POINT TO ANNOTATED IMAGE
-                display_image = 'annotated_result.jpg'
-                return render_template('grain_check.html', result=result_text, image_path=display_image)
+        file = request.files.get('file')
+        if not file or file.filename == '':
+            return render_template('grain_check.html', result=None, error="Please select an image file."), 400
+        try:
+            filepath, _stored_name = _save_validated_image(file, current_user.id)
+        except ValueError as e:
+            return render_template('grain_check.html', result=None, error=str(e)), 400
 
-            except Exception as e:
-                result_text = f"Error running model: {e}"
-                return render_template('grain_check.html', result=result_text, image_path=filename)
-            
+        annotated_name = f"{uuid.uuid4().hex}.jpg"
+        annotated_path = os.path.join(_user_upload_dir(current_user.id), annotated_name)
+
+        try:
+            detections = predict_wheat_quality(filepath, output_path=annotated_path)
+
+            healthy_count = sum(1 for d in detections if d['name'] == 'healthy seed')
+            bad_count = sum(1 for d in detections if d['name'] == 'bad seed')
+            impurity_count = sum(1 for d in detections if d['name'] == 'impurity')
+
+            result_text = f"Analysis Complete: {healthy_count} Healthy, {bad_count} Bad, {impurity_count} Impurities."
+            return render_template(
+                'grain_check.html',
+                result=result_text,
+                image_url=url_for('serve_uploaded_image', filename=annotated_name),
+            )
+        except Exception as e:
+            print(f"Grain vision error: {type(e).__name__}")
+            _safe_unlink(annotated_path)
+            return render_template(
+                'grain_check.html',
+                result=None,
+                error="Vision model failed to process the image. Please try again.",
+            ), 502
+        finally:
+            _safe_unlink(filepath)
+
     return render_template('grain_check.html', result=None)
+
+
+def sensor_token_required(view):
+    @wraps(view)
+    def wrapper(*args, **kwargs):
+        expected = os.getenv("SENSOR_API_KEY")
+        if not expected:
+            return jsonify({"error": "Sensor API key not configured"}), 503
+        provided = request.headers.get("X-Sensor-Token", "")
+        if (
+            not provided
+            or not isinstance(provided, str)
+            or not hmac.compare_digest(expected.encode('utf-8'), provided.encode('utf-8'))
+        ):
+            return jsonify({"error": "Invalid or missing sensor token"}), 401
+        return view(*args, **kwargs)
+    return wrapper
+
+
+def _is_valid_finite_number(value, low, high):
+    return (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and low <= float(value) <= high
+    )
 
 
 # --- IoT SENSOR LISTENING ENDPOINT ---
 @app.route('/api/sensor/upload', methods=['POST'])
+@sensor_token_required
 def receive_sensor_data():
-    data = request.get_json()
-    
-    # Extract the simulated data
+    raw_body = request.get_data(as_text=True)
+    try:
+        data = _parse_bounded_json(raw_body, 4096, 2)
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 400
+    if not isinstance(data, dict):
+        return jsonify({"error": "JSON object payload required"}), 400
+
     farm_id = data.get('farm_id')
+    if not isinstance(farm_id, int) or isinstance(farm_id, bool) or not (1 <= farm_id <= 2**63 - 1):
+        return jsonify({"error": "Valid integer farm_id required"}), 400
+
     moisture = data.get('moisture')
+    if not _is_valid_finite_number(moisture, 0.0, 100.0):
+        return jsonify({"error": "moisture must be a finite number between 0 and 100"}), 400
+
     ndvi = data.get('ndvi')
-    
+    if not _is_valid_finite_number(ndvi, -1.0, 1.0):
+        return jsonify({"error": "ndvi must be a finite number between -1 and 1"}), 400
+
     # Find the farm to make sure it exists
-    farm = Farm.query.get(farm_id)
+    farm = db.session.get(Farm, farm_id)
     if not farm:
         return jsonify({"error": "Farm not found"}), 404
 
-    # Save the incoming telemetry to the database
+    # Save the incoming simulated telemetry to the database
     new_record = FieldRecord(
-        farm_id=farm_id,
-        moisture=moisture,
-        ndvi=ndvi,
-        advice="Live IoT Telemetry reading. Refresh dashboard for AI analysis."
+        farm_id=farm.id,
+        moisture=float(moisture),
+        ndvi=float(ndvi),
+        advice="Simulated IoT Telemetry reading (not a direct physical sensor reading). Refresh dashboard for AI analysis."
     )
-    db.session.add(new_record)
-    db.session.commit()
+    try:
+        db.session.add(new_record)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Sensor upload DB error: {type(e).__name__}")
+        return jsonify({"error": "Failed to record sensor data"}), 500
     
     return jsonify({"status": "success", "message": f"Recorded data for {farm.name}"}), 200
 
 
 # --- REAL-TIME POLLING ENDPOINT ---
 @app.route('/api/farm/<int:farm_id>/latest')
+@api_login_required
 def get_latest_sensor_data(farm_id):
-    # THE FIX: Added .filter_by(farm_id=farm_id) so it only pulls data for the active dashboard
-    latest_record = FieldRecord.query.filter_by(farm_id=farm_id).order_by(FieldRecord.timestamp.desc()).first()
+    farm = get_owned_farm_or_404(farm_id)
+    latest_record = FieldRecord.query.filter_by(farm_id=farm.id).order_by(FieldRecord.timestamp.desc()).first()
     
     if latest_record:
         return jsonify({
@@ -365,6 +802,7 @@ def get_latest_sensor_data(farm_id):
 # --- SIMULATOR SYNC ENDPOINT ---
 # This lets the Python simulator ask the database what farms exist
 @app.route('/api/farms/active')
+@sensor_token_required
 def get_active_farms():
     farms = Farm.query.all()
     # Returns a simple list of IDs: [1, 2, 3]
@@ -372,71 +810,117 @@ def get_active_farms():
 
 # --- TRUE FUSION AI ENDPOINT (RAG ENABLED) ---
 @app.route('/api/farm/<int:farm_id>/fusion-scan', methods=['POST'])
+@api_login_required
 def fusion_scan(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+
+    if farm.crop_type != 'Wheat':
+        return jsonify({
+            "status": "unsupported_crop",
+            "disease": None,
+            "confidence": None,
+            "advice": "Leaf disease fusion scanning is currently supported for Wheat only.",
+            "sources": [],
+            "validated": False,
+        }), 422
+
     if 'file' not in request.files:
         return jsonify({"error": "No file uploaded"}), 400
     
     file = request.files['file']
     if file.filename != '':
-        # 1. Save the leaf image
-        filepath = os.path.join(app.config['UPLOAD_FOLDER'], file.filename)
-        file.save(filepath)
-        
-        # 2. Run Vision AI (ResNet-50)
+        # 1. Validate and save the leaf image privately under the owner's upload dir
         try:
-            disease, conf = predict_wheat_disease(filepath)
-        except Exception as e:
-            disease = "Unknown (Vision Model Error)"
-            
-        # 3. Pull the LIVE IoT Data for this farm
-        farm = Farm.query.get(farm_id)
-        latest_record = FieldRecord.query.filter_by(farm_id=farm_id).order_by(FieldRecord.timestamp.desc()).first()
-        moisture = latest_record.moisture if latest_record else "Unknown"
-        ndvi = latest_record.ndvi if latest_record else "Unknown"
-        
-        # 4. RAG-Enabled AI Advice
-        try:
-            # We now use the RAG engine instead of raw LLM prompting
-            ai_advice = get_rag_advice(
-                farm_name=farm.name, 
-                crop_type=farm.crop_type, 
-                moisture=moisture, 
-                ndvi=ndvi
-            )
-        except Exception as e:
-            print(f"RAG Error: {e}")
-            ai_advice = "The RAG Engine is currently recalibrating."
-            
-        # 5. Save this critical event to the Farm's Database History
-        new_record = FieldRecord(
-            moisture=moisture, 
-            ndvi=ndvi, 
-            advice=f"DISEASE DETECTED: {disease}. {ai_advice}", 
-            farm_id=farm_id
-        )
-        db.session.add(new_record)
-        db.session.commit()
+            filepath, _stored_name = _save_validated_image(file, current_user.id)
+        except ValueError as e:
+            return jsonify({"error": str(e)}), 400
 
-        # NEW: Save to Risk Registry
-        new_scan = ScanHistory(farm_id=farm_id, disease=disease , advice=ai_advice)
-        db.session.add(new_scan)
-        db.session.commit()
-        
-        return jsonify({
-            "disease": disease.replace('_', ' ').title(),
-            "advice": ai_advice
-        })
+        try:
+            # 2. Run Vision AI (ResNet-50)
+            try:
+                disease, conf = predict_wheat_disease(filepath)
+                disease_display = disease.replace('_', ' ').title()
+                confidence_val = round(float(conf), 2)
+            except Exception as e:
+                print(f"Vision Error: {type(e).__name__}")
+                return jsonify({
+                    "status": "vision_error",
+                    "disease": None,
+                    "confidence": None,
+                    "advice": "Vision model failed to analyze the leaf image. No diagnosis was saved.",
+                    "sources": [],
+                    "validated": False,
+                }), 502
+
+            # 3. Pull the latest simulated/recorded telemetry for this farm (do not fabricate values)
+            latest_record = FieldRecord.query.filter_by(farm_id=farm.id).order_by(FieldRecord.timestamp.desc()).first()
+            moisture = latest_record.moisture if latest_record else None
+            ndvi = latest_record.ndvi if latest_record else None
+
+            # 4. RAG-Enabled AI Advice (passes detected disease; distinguishes failure/empty states)
+            try:
+                rag_result = get_rag_advice(
+                    farm_name=farm.name,
+                    crop_type=farm.crop_type,
+                    moisture=moisture,
+                    ndvi=ndvi,
+                    disease=disease,
+                )
+            except Exception as e:
+                print(f"RAG Error: {type(e).__name__}")
+                rag_result = {
+                    "status": "provider_error",
+                    "advice": "AI advice provider is currently unavailable. Please review the diagnosis manually.",
+                    "sources": [],
+                    "validated": False,
+                }
+
+            status = rag_result.get("status", "provider_error")
+            if status not in {"success", "empty_evidence", "no_store", "provider_error"}:
+                status = "provider_error"
+            ai_advice = rag_result.get("advice", "AI advice unavailable.")
+            sources = rag_result.get("sources", [])
+            validated = bool(rag_result.get("validated", False))
+            persisted_advice = f"[{status}] {ai_advice}"
+
+            # 5. Persist scan event separately from telemetry in a single atomic commit
+            try:
+                new_scan = ScanHistory(farm_id=farm.id, disease=disease, advice=persisted_advice)
+                db.session.add(new_scan)
+                db.session.commit()
+            except Exception as e:
+                db.session.rollback()
+                print(f"Scan persistence error: {type(e).__name__}")
+                return jsonify({"error": "Failed to save scan record"}), 500
+
+            return jsonify({
+                "status": status,
+                "disease": disease_display,
+                "confidence": confidence_val,
+                "advice": ai_advice,
+                "sources": sources,
+                "validated": validated,
+            })
+        finally:
+            _safe_unlink(filepath)
         
     return jsonify({"error": "Invalid file"}), 400
 
 @app.route('/farm/<int:farm_id>/registry')
+@login_required
 def risk_registry(farm_id):
-    farm = Farm.query.get_or_404(farm_id)
-    # Fetch all past scans for this farm, newest first
-    scans = ScanHistory.query.filter_by(farm_id=farm_id).order_by(ScanHistory.timestamp.desc()).all()
+    farm = get_owned_farm_or_404(farm_id)
+    # Fetch recent scans for this farm, newest first
+    scans = (
+        ScanHistory.query.filter_by(farm_id=farm.id)
+        .order_by(ScanHistory.timestamp.desc())
+        .limit(100)
+        .all()
+    )
     return render_template('risk_registry.html', farm=farm, scans=scans)
 
 
 if __name__ == '__main__':
-    app.run(debug=True)
+    init_db()
+    app.run(debug=os.getenv("FLASK_DEBUG") == "1")
  

@@ -44,9 +44,12 @@
             <div class="auth-divider"></div>
 
             {% if current_user.is_authenticated %}
-                <span style="color: #64748b;"><b>{{ current_user.username }}</b></span>
+                <span style="color: #475569;"><b>{{ current_user.username }}</b></span>
                 <a href="/dashboard" class="btn-nav-primary">Dashboard</a>
-                <a href="/logout" style="color: #ef4444;">Logout</a>
+                <form action="/logout" method="POST" style="display: inline; margin: 0;">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <button type="submit" style="background: none; border: none; color: #b91c1c; font-weight: 600; font-size: 0.95rem; font-family: inherit; cursor: pointer; padding: 0;">Logout</button>
+                </form>
             {% else %}
                 <a href="/login">Sign In</a>
                 <a href="/register" class="btn-nav-primary">Create Account</a>
@@ -57,44 +60,51 @@
     <main class="main-grid">
         
         <div class="card">
-            <h2 style="color: #1b4332; margin-top: 0; display: flex; align-items: center; gap: 10px;">
-                <i class="ph-bold ph-scan" style="color: #2e7d32; font-size: 2rem;"></i> Disease Scanner
-            </h2>
-            <p style="color: #64748b; line-height: 1.5;">Upload a clear image of a wheat leaf. Our ResNet-50 model will analyze the cellular structure for biological stress.</p>
+            <h1 style="color: #1b4332; margin-top: 0; font-size: 1.5rem; display: flex; align-items: center; gap: 10px;">
+                <i class="ph-bold ph-scan" aria-hidden="true" style="color: #2e7d32; font-size: 2rem;"></i> Disease Scanner
+            </h1>
+            <p style="color: #475569; line-height: 1.5;">Upload a clear image of a wheat leaf. Our ResNet-50 model will analyze the cellular structure for biological stress.</p>
             
+            {% if error %}
+                <p role="alert" style="background: #fee2e2; color: #991b1b; padding: 0.75rem 1rem; border-radius: 10px; margin-top: 1rem; font-size: 0.9rem; font-weight: 600;">{{ error }}</p>
+            {% endif %}
+
             <form action="/disease-check" method="POST" enctype="multipart/form-data" id="upload-form">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 <div class="upload-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
-                    <i class="ph ph-upload-simple" style="font-size: 3.5rem; color: #94a3b8; margin-bottom: 10px;"></i>
-                    <span style="font-weight: bold; color: #334155;">Drag & Drop your leaf image here</span>
-                    <p style="margin-top: 0.5rem; font-size: 0.95rem; color: #94a3b8;">or click to browse files</p>
+                    <i class="ph ph-upload-simple" aria-hidden="true" style="font-size: 3.5rem; color: #64748b; margin-bottom: 10px;"></i>
+                    <span style="font-weight: bold; color: #1e293b;">Drag & Drop your leaf image here</span>
+                    <p style="margin-top: 0.5rem; font-size: 0.95rem; color: #475569;">or click to browse files</p>
                     <input type="file" id="file-input" name="file" accept="image/*" style="display: none;" onchange="this.form.submit()">
                 </div>
             </form>
         </div>
 
-        <div class="card" style="background: #f0fdf4; border: 2px solid #bbf7d0;">
+        <div class="card" style="background: #f0fdf4; border: 1px solid #bbf7d0;">
             {% if result %}
-                <h2 style="color: #166534; margin-top: 0; text-align: center;"><i class="ph-fill ph-check-circle"></i> Analysis Complete</h2>
-                <div style="background: white; padding: 20px; border-radius: 12px; margin-top: 1.5rem; text-align: center; box-shadow: 0 4px 10px rgba(0,0,0,0.05);">
-                    
-                    <img src="{{ url_for('static', filename='uploads/' + image_path.split('\\')[-1].split('/')[-1]) }}" 
-                         alt="Analyzed Leaf" style="max-width: 100%; height: auto; border-radius: 8px; margin-bottom: 1rem; border: 1px solid #ddd;">
+                <h2 style="color: #166534; margin-top: 0; text-align: center;"><i class="ph-fill ph-check-circle" aria-hidden="true"></i> Analysis Complete</h2>
+                <div style="margin-top: 1.5rem; text-align: center;">
+                    {% if image_url %}
+                    <img src="{{ image_url }}" 
+                         alt="Analyzed Leaf" style="max-width: 100%; height: auto; border-radius: 10px; margin-bottom: 1rem; border: 1px solid #bbf7d0;">
+                    {% endif %}
                     
                     <p style="font-size: 1.25rem; font-weight: 600; color: #14532d; margin: 0;">{{ result }}</p>
+                    <p style="font-size: 0.85rem; color: #334155; margin: 0.75rem 0 0 0;">Prototype model output — not agriculturally validated.</p>
                     
                     <button onclick="window.location.href='/disease-check'" style="margin-top: 1.5rem; padding: 0.8rem 1.5rem; background: #2e7d32; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: 0.3s;">
                         Clear & Try Another
                     </button>
                 </div>
             {% else %}
-                <h2 style="color: #166534; margin-top: 0;"><i class="ph-fill ph-info"></i> How it Works</h2>
-                <ul style="color: #166534; line-height: 2; padding-left: 20px; font-size: 1.05rem; margin-top: 2rem;">
+                <h2 style="color: #166534; margin-top: 0;"><i class="ph-fill ph-info" aria-hidden="true"></i> How it Works</h2>
+                <ul style="color: #14532d; line-height: 2; padding-left: 20px; font-size: 1.05rem; margin-top: 2rem;">
                     <li><b>Step 1:</b> Take a well-lit photo of the affected crop leaf.</li>
                     <li><b>Step 2:</b> Ensure the leaf takes up at least 70% of the frame.</li>
                     <li><b>Step 3:</b> Drag and drop the image into the scanner.</li>
                     <li><b>Step 4:</b> The AI will automatically output a diagnosis.</li>
                 </ul>
-                <div style="text-align: center; margin-top: 4rem; color: #86efac;">
+                <div style="text-align: center; margin-top: 4rem; color: #86efac;" aria-hidden="true">
                     <i class="ph-fill ph-brain" style="font-size: 8rem; opacity: 0.3;"></i>
                 </div>
             {% endif %}
@@ -102,7 +112,7 @@
 
     </main>
 
-    <footer style="text-align: center; padding: 20px; color: #666; background: transparent; border-top: 1px solid #e2e8f0; margin-top: auto;">
+    <footer style="text-align: center; padding: 20px; color: #475569; background: transparent; border-top: 1px solid #e2e8f0; margin-top: auto;">
         <p>&copy; 2026 CropEcho Platform. All rights reserved.</p>
     </footer>
 

@@ -12,11 +12,14 @@ import sys
 import tempfile
 import unittest
 from contextlib import chdir
+from datetime import date, timedelta
 from types import ModuleType
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
 
 from sqlalchemy import event
+
+_REAL_SQLITE_CONNECT = sqlite3.dbapi2.connect
 
 VALID_PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPgSmYGAADrAHG/xnYCAAAAAElFTkSuQmCC"
@@ -59,6 +62,7 @@ class DashboardAccess(unittest.TestCase):
             "water_used_m3": 4000,
         }
         cls.engine.return_value.fetch_weather_alerts.return_value = {"active": False}
+        cls.engine.return_value.fetch_forecast_alerts.return_value = {"available": False, "alerts": []}
         cls.rag = Mock(return_value={
             "status": "success",
             "advice": "stub-rag-advice",
@@ -845,6 +849,254 @@ class DashboardAccess(unittest.TestCase):
         self.assertIn("not agriculturally validated", dash_lower)
         for sink in ("innerHTML", "outerHTML", "document.write", "insertAdjacentHTML"):
             self.assertNotIn(sink, dash.text)
+
+    def test_sowing_date_routes_and_forecast_migration(self):
+        a = self.app_module
+        orchard_id = self.ids["Orchard"]
+        meadow_id = self.ids["Meadow"]
+        tok = self.csrf_token(self.alice)
+
+        valid_date = (date.today() - timedelta(days=30)).isoformat()
+        updated_date = (date.today() - timedelta(days=45)).isoformat()
+        future_date = (date.today() + timedelta(days=2)).isoformat()
+        too_old_date = (date.today() - timedelta(days=800)).isoformat()
+
+        # 1) POST /add-farm validates optional sowing_date.
+        with a.app.app_context():
+            before_count = a.Farm.query.count()
+
+        for bad_date in (future_date, too_old_date, "not-a-date", "2026-13-45"):
+            with self.subTest(add_farm_sowing_date=bad_date):
+                res = self.alice.post(
+                    "/add-farm",
+                    data={
+                        "farm_name": "BadSowing",
+                        "crop_type": "Wheat",
+                        "lat": "16.3",
+                        "lon": "80.4",
+                        "sowing_date": bad_date,
+                        "csrf_token": tok,
+                    },
+                )
+                self.assertEqual(res.status_code, 400)
+
+        with a.app.app_context():
+            self.assertEqual(a.Farm.query.count(), before_count)
+
+        created_ids = []
+        try:
+            ok_with_date = self.alice.post(
+                "/add-farm",
+                data={
+                    "farm_name": "Dated Plot",
+                    "crop_type": "Wheat",
+                    "lat": "16.3",
+                    "lon": "80.4",
+                    "sowing_date": valid_date,
+                    "csrf_token": tok,
+                },
+            )
+            self.assertEqual(ok_with_date.status_code, 302)
+            dated_id = int(ok_with_date.location.split("farm_id=")[-1])
+            created_ids.append(dated_id)
+
+            ok_blank = self.alice.post(
+                "/add-farm",
+                data={
+                    "farm_name": "Blank Date Plot",
+                    "crop_type": "Wheat",
+                    "lat": "16.3",
+                    "lon": "80.4",
+                    "sowing_date": "",
+                    "csrf_token": tok,
+                },
+            )
+            self.assertEqual(ok_blank.status_code, 302)
+            blank_id = int(ok_blank.location.split("farm_id=")[-1])
+            created_ids.append(blank_id)
+
+            with a.app.app_context():
+                self.assertEqual(a.db.session.get(a.Farm, dated_id).sowing_date.isoformat(), valid_date)
+                self.assertIsNone(a.db.session.get(a.Farm, blank_id).sowing_date)
+
+            dash_dated = self.alice.get("/dashboard", query_string={"farm_id": dated_id})
+            self.assertEqual(dash_dated.status_code, 200)
+            self.assertIn(valid_date, dash_dated.text)
+
+            dash_blank = self.alice.get("/dashboard", query_string={"farm_id": blank_id})
+            self.assertEqual(dash_blank.status_code, 200)
+            self.assertIn("Default baseline (2026-01-15)", dash_blank.text)
+        finally:
+            with a.app.app_context():
+                for fid in created_ids:
+                    farm = a.db.session.get(a.Farm, fid)
+                    if farm is not None:
+                        a.db.session.delete(farm)
+                a.db.session.commit()
+
+        # 2) POST /farm/<id>/sowing-date access control, CSRF, validation, update, and clear.
+        anon = self.application.test_client()
+        anon_tok = self.csrf_token(anon)
+        anon_resp = anon.post(
+            f"/farm/{orchard_id}/sowing-date",
+            data={"sowing_date": updated_date, "csrf_token": anon_tok},
+        )
+        self.assertEqual(anon_resp.status_code, 302)
+        self.assertEqual(urlsplit(anon_resp.location).path, "/login")
+
+        missing_csrf = self.alice.post(
+            f"/farm/{orchard_id}/sowing-date",
+            data={"sowing_date": updated_date},
+        )
+        self.assertEqual(missing_csrf.status_code, 400)
+
+        missing = self.alice.post("/farm/9876/sowing-date", data={"sowing_date": updated_date, "csrf_token": tok})
+        foreign = self.alice.post(f"/farm/{meadow_id}/sowing-date", data={"sowing_date": updated_date, "csrf_token": tok})
+        zero = self.alice.post("/farm/0/sowing-date", data={"sowing_date": updated_date, "csrf_token": tok})
+        overflow = self.alice.post(f"/farm/{2**63}/sowing-date", data={"sowing_date": updated_date, "csrf_token": tok})
+        for r in (missing, foreign, zero, overflow):
+            self.assertEqual(r.status_code, 404)
+        self.assertEqual(foreign.data, missing.data)
+
+        for bad_date in (future_date, too_old_date, "bad-date"):
+            with self.subTest(update_sowing_date=bad_date):
+                r = self.alice.post(
+                    f"/farm/{orchard_id}/sowing-date",
+                    data={"sowing_date": bad_date, "csrf_token": tok},
+                )
+                self.assertEqual(r.status_code, 400)
+
+        with a.app.app_context():
+            original_sowing_date = a.db.session.get(a.Farm, orchard_id).sowing_date
+
+        try:
+            upd = self.alice.post(
+                f"/farm/{orchard_id}/sowing-date",
+                data={"sowing_date": updated_date, "csrf_token": tok},
+            )
+            self.assertEqual(upd.status_code, 302)
+            self.assertEqual(upd.location, f"/dashboard?farm_id={orchard_id}")
+            with a.app.app_context():
+                self.assertEqual(a.db.session.get(a.Farm, orchard_id).sowing_date.isoformat(), updated_date)
+
+            dash_upd = self.alice.get("/dashboard", query_string={"farm_id": orchard_id})
+            self.assertEqual(dash_upd.status_code, 200)
+            self.assertIn(updated_date, dash_upd.text)
+
+            clr = self.alice.post(
+                f"/farm/{orchard_id}/sowing-date",
+                data={"sowing_date": "", "csrf_token": tok},
+            )
+            self.assertEqual(clr.status_code, 302)
+            self.assertEqual(clr.location, f"/dashboard?farm_id={orchard_id}")
+            with a.app.app_context():
+                self.assertIsNone(a.db.session.get(a.Farm, orchard_id).sowing_date)
+
+            dash_clr = self.alice.get("/dashboard", query_string={"farm_id": orchard_id})
+            self.assertEqual(dash_clr.status_code, 200)
+            self.assertIn("Default baseline (2026-01-15)", dash_clr.text)
+        finally:
+            with a.app.app_context():
+                orchard = a.db.session.get(a.Farm, orchard_id)
+                orchard.sowing_date = original_sowing_date
+                a.db.session.commit()
+
+        # 3) Dashboard renders forecast alerts safely (auto-escaping HTML/script).
+        try:
+            self.engine.return_value.fetch_forecast_alerts.return_value = {
+                "available": True,
+                "alerts": [
+                    {
+                        "date": "2026-12-28",
+                        "type": "danger",
+                        "title": "Heat <Stress>",
+                        "message": "<script>alert('xss')</script> extreme heat",
+                    }
+                ],
+            }
+            dash_alert = self.alice.get("/dashboard", query_string={"farm_id": orchard_id})
+            self.assertEqual(dash_alert.status_code, 200)
+            self.assertIn("2026-12-28", dash_alert.text)
+            self.assertIn("Heat &lt;Stress&gt;", dash_alert.text)
+            self.assertNotIn("<script>alert('xss')</script>", dash_alert.text)
+            self.assertIn("&lt;script&gt;", dash_alert.text)
+            for sink in ("innerHTML", "outerHTML", "document.write", "insertAdjacentHTML"):
+                self.assertNotIn(sink, dash_alert.text)
+
+            self.engine.return_value.fetch_forecast_alerts.return_value = {"available": True, "alerts": []}
+            dash_empty = self.alice.get("/dashboard", query_string={"farm_id": orchard_id})
+            self.assertEqual(dash_empty.status_code, 200)
+            self.assertIn("No severe weather alerts in the next 5 days.", dash_empty.text)
+
+            self.engine.return_value.fetch_forecast_alerts.return_value = {"available": False, "alerts": []}
+            dash_unavail = self.alice.get("/dashboard", query_string={"farm_id": orchard_id})
+            self.assertEqual(dash_unavail.status_code, 200)
+            self.assertIn("5-day forecast unavailable", dash_unavail.text)
+        finally:
+            self.engine.return_value.fetch_forecast_alerts.return_value = {"available": False, "alerts": []}
+
+        # 4) init_db() idempotently migrates a legacy farm table lacking sowing_date.
+        repo = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory() as tmp_str:
+            tmp_root = Path(tmp_str).resolve()
+            shutil.copyfile(repo / "app.py", tmp_root / "app.py")
+            shutil.copytree(repo / "templates", tmp_root / "templates")
+            tmp_instance = tmp_root / "instance"
+            tmp_instance.mkdir()
+            tmp_db = tmp_instance / "cropecho.db"
+
+            conn = _REAL_SQLITE_CONNECT(tmp_db)
+            try:
+                conn.execute(
+                    "CREATE TABLE user (id INTEGER PRIMARY KEY, username VARCHAR(80) NOT NULL UNIQUE, password_hash VARCHAR(256) NOT NULL)"
+                )
+                conn.execute(
+                    """
+                    CREATE TABLE farm (
+                        id INTEGER PRIMARY KEY,
+                        name VARCHAR(100) NOT NULL,
+                        crop_type VARCHAR(50),
+                        boundary_coords TEXT,
+                        center_lat FLOAT NOT NULL,
+                        center_lon FLOAT NOT NULL,
+                        user_id INTEGER NOT NULL,
+                        FOREIGN KEY(user_id) REFERENCES user (id) ON DELETE CASCADE
+                    )
+                    """
+                )
+                conn.execute("INSERT INTO user (id, username, password_hash) VALUES (1, 'legacy', 'hash')")
+                conn.execute(
+                    "INSERT INTO farm (id, name, crop_type, boundary_coords, center_lat, center_lon, user_id) VALUES (1, 'LegacyPlot', 'Wheat', NULL, 16.3, 80.4, 1)"
+                )
+                conn.commit()
+            finally:
+                conn.close()
+
+            def tmp_connect(path, *args, **kwargs):
+                if Path(path).resolve() != tmp_db:
+                    raise AssertionError("SQLite destination outside the migration test instance")
+                return _REAL_SQLITE_CONNECT(path, *args, **kwargs)
+
+            with (
+                chdir(tmp_root),
+                patch.dict(os.environ, {"SECRET_KEY": "migration-fixture"}, clear=True),
+                patch.object(sqlite3.dbapi2, "connect", tmp_connect),
+            ):
+                mig_spec = importlib.util.spec_from_file_location("migration_fixture", tmp_root / "app.py")
+                mig_mod = importlib.util.module_from_spec(mig_spec)
+                mig_spec.loader.exec_module(mig_mod)
+                try:
+                    mig_mod.init_db()
+                    mig_mod.init_db()  # Idempotent second call must not raise.
+                    with mig_mod.app.app_context():
+                        cols = [row[1] for row in mig_mod.db.session.execute(mig_mod.db.text("PRAGMA table_info('farm')")).all()]
+                        self.assertIn("sowing_date", cols)
+                        row = mig_mod.db.session.execute(mig_mod.db.text("SELECT name, sowing_date FROM farm WHERE id = 1")).one()
+                        self.assertEqual(row[0], "LegacyPlot")
+                        self.assertIsNone(row[1])
+                finally:
+                    with mig_mod.app.app_context():
+                        mig_mod.db.engine.dispose()
 
 
 if __name__ == "__main__":

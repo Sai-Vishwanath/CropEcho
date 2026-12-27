@@ -13,6 +13,7 @@ _FAILED = object()
 _CACHE_LOCK = threading.Lock()
 _WEATHER_CACHE = OrderedDict()
 _SATELLITE_CACHE = OrderedDict()
+_FORECAST_CACHE = OrderedDict()
 
 
 def _is_finite_number(value):
@@ -95,11 +96,112 @@ def _parse_satellite_payload(payload):
     }
 
 
+def _parse_forecast_payload(payload):
+    if not isinstance(payload, dict):
+        raise ValueError("Invalid forecast payload")
+    items = payload.get("list")
+    if not isinstance(items, list) or not items:
+        raise ValueError("Missing forecast list")
+
+    parsed = []
+    for item in items:
+        if not isinstance(item, dict):
+            raise ValueError("Invalid forecast entry")
+        main = item.get("main")
+        wind = item.get("wind")
+        if not isinstance(main, dict) or not isinstance(wind, dict):
+            raise ValueError("Missing forecast sections")
+
+        temp = main.get("temp")
+        wind_speed = wind.get("speed")
+        if not (_is_finite_number(temp) and _is_finite_number(wind_speed)):
+            raise ValueError("Invalid numeric forecast fields")
+        if wind_speed < 0:
+            raise ValueError("Invalid negative forecast wind speed")
+
+        rain_obj = item.get("rain")
+        if rain_obj is None:
+            rain_3h = 0.0
+        elif isinstance(rain_obj, dict):
+            raw_rain = rain_obj.get("3h", 0)
+            if raw_rain is None:
+                rain_3h = 0.0
+            elif _is_finite_number(raw_rain) and raw_rain >= 0:
+                rain_3h = float(raw_rain)
+            else:
+                raise ValueError("Invalid rain.3h field")
+        else:
+            raise ValueError("Invalid rain section")
+
+        if "dt_txt" in item and item["dt_txt"] is not None:
+            dt_txt = item["dt_txt"]
+            if not isinstance(dt_txt, str):
+                raise ValueError("Invalid dt_txt field")
+            try:
+                date_str = datetime.strptime(dt_txt, "%Y-%m-%d %H:%M:%S").strftime("%Y-%m-%d")
+            except ValueError as e:
+                raise ValueError("Invalid dt_txt format") from e
+        elif "dt" in item and item["dt"] is not None:
+            dt_val = item["dt"]
+            if not _is_finite_number(dt_val):
+                raise ValueError("Invalid dt field")
+            try:
+                date_str = datetime.fromtimestamp(float(dt_val), tz=timezone.utc).strftime("%Y-%m-%d")
+            except (OSError, OverflowError, ValueError) as e:
+                raise ValueError("Invalid dt timestamp") from e
+        else:
+            raise ValueError("Missing forecast timestamp")
+
+        parsed.append({
+            "date": date_str,
+            "temp": float(temp),
+            "wind_speed": float(wind_speed) * 3.6,
+            "rain_3h": rain_3h,
+        })
+
+    return tuple(parsed)
+
+
 class CropEchoEngine:
     _CROP_BASELINES = {
         "Wheat": {"min": 35, "ideal": 60, "n": 15, "p": 12, "k": 20},
         "Paddy": {"min": 65, "ideal": 85, "n": 25, "p": 18, "k": 15},
         "Cotton": {"min": 25, "ideal": 50, "n": 12, "p": 10, "k": 25},
+    }
+    _CROP_ALERT_THRESHOLDS = {
+        "Wheat": {
+            "cold_c": 4.0,
+            "cold_title": "Frost Warning",
+            "heat_c": 35.0,
+            "heat_title": "Heat Stress Alert",
+            "wind_kmh": 40.0,
+            "wind_title": "High Wind Alert",
+            "rain_1h_mm": 15.0,
+            "rain_3h_mm": 25.0,
+            "rain_title": "Heavy Rain Warning",
+        },
+        "Paddy": {
+            "cold_c": 12.0,
+            "cold_title": "Cold Stress Warning",
+            "heat_c": 38.0,
+            "heat_title": "Heat Stress Alert",
+            "wind_kmh": 45.0,
+            "wind_title": "High Wind Alert",
+            "rain_1h_mm": 25.0,
+            "rain_3h_mm": 40.0,
+            "rain_title": "Heavy Rain Warning",
+        },
+        "Cotton": {
+            "cold_c": 10.0,
+            "cold_title": "Cold Stress Warning",
+            "heat_c": 40.0,
+            "heat_title": "Heat Stress Alert",
+            "wind_kmh": 40.0,
+            "wind_title": "High Wind Alert",
+            "rain_1h_mm": 15.0,
+            "rain_3h_mm": 25.0,
+            "rain_title": "Heavy Rain Warning",
+        },
     }
 
     def __init__(self, lat, lon, crop_type="Wheat", agro_api_key=None, weather_api_key=None):
@@ -183,9 +285,40 @@ class CropEchoEngine:
             _set_cached(_SATELLITE_CACHE, cache_key, _FAILED, ttl=_NEGATIVE_CACHE_TTL_SECONDS)
             return None
 
+    def _get_forecast(self):
+        """Lazily fetches 5-day/3-hour forecast using the OpenWeather key."""
+        if not self.weather_api_key:
+            return None
+
+        cache_key = (round(self.lat, 3), round(self.lon, 3))
+        cached = _get_cached(_FORECAST_CACHE, cache_key)
+        if cached is _FAILED:
+            return None
+        if cached is not None:
+            return [dict(item) for item in cached["items"]]
+
+        try:
+            url = (
+                f"https://api.openweathermap.org/data/2.5/forecast"
+                f"?lat={self.lat}&lon={self.lon}&appid={self.weather_api_key}&units=metric"
+            )
+            http_response = requests.get(url, timeout=5)
+            if http_response.status_code != 200:
+                print(f"Forecast Fetch Error: HTTP {http_response.status_code}")
+                _set_cached(_FORECAST_CACHE, cache_key, _FAILED, ttl=_NEGATIVE_CACHE_TTL_SECONDS)
+                return None
+            items = _parse_forecast_payload(http_response.json())
+            _set_cached(_FORECAST_CACHE, cache_key, {"items": items}, ttl=_CACHE_TTL_SECONDS)
+            return [dict(item) for item in items]
+        except Exception as e:
+            print(f"Forecast Fetch Error: {type(e).__name__}")
+            _set_cached(_FORECAST_CACHE, cache_key, _FAILED, ttl=_NEGATIVE_CACHE_TTL_SECONDS)
+            return None
+
     def fetch_weather_alerts(self):
-        """Evaluates cached weather data against Wheat agronomic thresholds."""
-        if self.crop_type != "Wheat":
+        """Evaluates cached weather data against crop-specific agronomic thresholds."""
+        thresholds = self._CROP_ALERT_THRESHOLDS.get(self.crop_type)
+        if thresholds is None:
             return {"active": False}
 
         data = self.weather_data
@@ -195,38 +328,103 @@ class CropEchoEngine:
         temp = data.get("temp", 25)
         wind = data.get("wind_speed", 0)
         rain = data.get("rain", 0)
+        if not (_is_finite_number(temp) and _is_finite_number(wind) and _is_finite_number(rain)):
+            return {"active": False}
 
-        # --- AGRONOMIC THRESHOLDS FOR WHEAT ---
-        if temp < 4.0:
+        if temp < thresholds["cold_c"]:
+            cold_msg = (
+                f"Local temp dropped to {temp}°C. High risk of frost damage."
+                if self.crop_type == "Wheat"
+                else f"Local temp dropped to {temp}°C. Risk of cold damage for {self.crop_type}."
+            )
             return {
                 "active": True,
-                "title": "Frost Warning",
-                "message": f"Local temp dropped to {temp}°C. High risk of frost damage.",
+                "title": thresholds["cold_title"],
+                "message": cold_msg,
                 "type": "warning",
             }
-        elif temp > 35.0:
+        elif temp > thresholds["heat_c"]:
             return {
                 "active": True,
-                "title": "Heat Stress Alert",
+                "title": thresholds["heat_title"],
                 "message": f"Temperature spiked to {temp}°C. Monitor soil moisture.",
                 "type": "danger",
             }
-        elif wind > 40.0:
+        elif wind > thresholds["wind_kmh"]:
             return {
                 "active": True,
-                "title": "High Wind Alert",
+                "title": thresholds["wind_title"],
                 "message": f"Winds detected at {round(wind, 1)} km/h. Risk of crop lodging.",
                 "type": "warning",
             }
-        elif rain > 15.0:
+        elif rain > thresholds["rain_1h_mm"]:
             return {
                 "active": True,
-                "title": "Heavy Rain Warning",
+                "title": thresholds["rain_title"],
                 "message": f"Intense rainfall ({rain}mm/hr). Check drainage.",
                 "type": "danger",
             }
 
         return {"active": False}
+
+    def fetch_forecast_alerts(self):
+        """Evaluates 5-day forecast entries against crop-specific agronomic thresholds."""
+        thresholds = self._CROP_ALERT_THRESHOLDS.get(self.crop_type)
+        if thresholds is None:
+            return {"available": False, "alerts": []}
+
+        forecast = self._get_forecast()
+        if not forecast:
+            return {"available": False, "alerts": []}
+
+        alerts = []
+        seen = set()
+        for entry in forecast:
+            date_str = entry["date"]
+            temp = entry["temp"]
+            wind = entry["wind_speed"]
+            rain_3h = entry["rain_3h"]
+
+            candidates = []
+            if temp < thresholds["cold_c"]:
+                candidates.append((
+                    "warning",
+                    thresholds["cold_title"],
+                    f"Forecast temp drops to {round(temp, 1)}°C. Risk of cold damage for {self.crop_type}.",
+                ))
+            if temp > thresholds["heat_c"]:
+                candidates.append((
+                    "danger",
+                    thresholds["heat_title"],
+                    f"Forecast temp reaches {round(temp, 1)}°C. Monitor soil moisture.",
+                ))
+            if wind > thresholds["wind_kmh"]:
+                candidates.append((
+                    "warning",
+                    thresholds["wind_title"],
+                    f"Forecast winds reach {round(wind, 1)} km/h. Risk of crop lodging.",
+                ))
+            if rain_3h > thresholds["rain_3h_mm"]:
+                candidates.append((
+                    "danger",
+                    thresholds["rain_title"],
+                    f"Forecast rainfall of {round(rain_3h, 1)}mm/3h. Check field drainage.",
+                ))
+
+            for alert_type, title, message in candidates:
+                key = (date_str, title)
+                if key in seen:
+                    continue
+                seen.add(key)
+                alerts.append({
+                    "date": date_str,
+                    "type": alert_type,
+                    "title": title,
+                    "message": message,
+                })
+
+        alerts.sort(key=lambda a: a["date"])
+        return {"available": True, "alerts": alerts[:8]}
 
     def get_growth_stage(self, sowing_date_str="2026-01-15"):
         if self.crop_type != "Wheat":

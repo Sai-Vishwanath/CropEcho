@@ -241,6 +241,7 @@ class Farm(db.Model):
     boundary_coords = db.Column(db.Text, nullable=True) 
     center_lat = db.Column(db.Float, nullable=False)
     center_lon = db.Column(db.Float, nullable=False)
+    sowing_date = db.Column(db.Date, nullable=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
     # Relationships: deleting a farm cascades to its telemetry records and scans
     records = db.relationship('FieldRecord', backref='farm', lazy=True, cascade='all, delete-orphan')
@@ -275,6 +276,9 @@ def init_db():
         if db.engine.dialect.name == 'sqlite':
             with db.engine.begin() as conn:
                 conn.execute(text("PRAGMA journal_mode=WAL"))
+                columns = {row[1] for row in conn.execute(text("PRAGMA table_info(farm)")).fetchall()}
+                if 'sowing_date' not in columns:
+                    conn.execute(text("ALTER TABLE farm ADD COLUMN sowing_date DATE"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_field_record_farm_ts ON field_record (farm_id, timestamp)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_scan_history_farm_ts ON scan_history (farm_id, timestamp)"))
 
@@ -442,6 +446,28 @@ def _validate_farm_name(raw_name):
     return farm_name, None
 
 
+def _parse_sowing_date(raw_value):
+    if raw_value is None:
+        return None, None
+    if not isinstance(raw_value, str):
+        return None, "Sowing date must be in YYYY-MM-DD format."
+    cleaned = raw_value.strip()
+    if not cleaned:
+        return None, None
+    if len(cleaned) != 10:
+        return None, "Sowing date must be in YYYY-MM-DD format."
+    try:
+        parsed = datetime.strptime(cleaned, "%Y-%m-%d").date()
+    except ValueError:
+        return None, "Sowing date must be in YYYY-MM-DD format."
+    today = datetime.now(timezone.utc).date()
+    if parsed > today:
+        return None, "Sowing date cannot be in the future."
+    if (today - parsed).days > 730:
+        return None, "Sowing date cannot be older than 2 years (730 days)."
+    return parsed, None
+
+
 @app.route('/add-farm', methods=['POST'])
 @login_required # <--- Lock this down!
 def add_farm():
@@ -453,6 +479,10 @@ def add_farm():
     crop_type = (data.get('crop_type') or '').strip()
     if crop_type not in _ALLOWED_CROPS:
         return "Invalid crop type.", 400
+
+    sowing_date, sowing_date_error = _parse_sowing_date(data.get('sowing_date'))
+    if sowing_date_error:
+        return sowing_date_error, 400
 
     try:
         center_lat = float(data.get('lat', ''))
@@ -485,6 +515,7 @@ def add_farm():
         center_lat=center_lat,
         center_lon=center_lon,
         boundary_coords=boundary_coords,
+        sowing_date=sowing_date,
         user_id=current_user.id # <--- Assign it to the logged-in user!
     )
     try:
@@ -511,6 +542,23 @@ def rename_farm(farm_id):
         db.session.rollback()
         print(f"Rename farm DB error: {type(e).__name__}")
         return "Failed to rename farm.", 500
+    return redirect(url_for('dashboard', farm_id=farm.id))
+
+
+@app.route('/farm/<int:farm_id>/sowing-date', methods=['POST'])
+@login_required
+def update_sowing_date(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+    sowing_date, sowing_date_error = _parse_sowing_date(request.form.get('sowing_date'))
+    if sowing_date_error:
+        return sowing_date_error, 400
+    try:
+        farm.sowing_date = sowing_date
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Update sowing date DB error: {type(e).__name__}")
+        return "Failed to update sowing date.", 500
     return redirect(url_for('dashboard', farm_id=farm.id))
 
 def api_login_required(view):
@@ -544,8 +592,6 @@ def dashboard():
         lat = current_farm.center_lat
         lon = current_farm.center_lon
         crop = current_farm.crop_type
-        # Extract sowing date if it exists, otherwise fall back to baseline default
-        sowing_date_str = current_farm.sowing_date.strftime("%Y-%m-%d") if getattr(current_farm, 'sowing_date', None) else "2026-01-15"
     else:
         try:
             raw_lat = float(request.args.get('lat', '16.3067'))
@@ -562,13 +608,21 @@ def dashboard():
         if crop not in _ALLOWED_CROPS:
             return "Invalid crop type.", 400
         current_farm = None
-        sowing_date_str = "2026-01-15"
+
+    sowing_date_value = (
+        current_farm.sowing_date.strftime("%Y-%m-%d")
+        if (current_farm and current_farm.sowing_date)
+        else ""
+    )
+    sowing_date_is_default = not bool(sowing_date_value)
+    sowing_date_str = sowing_date_value or "2026-01-15"
 
     # Update this line to include weather_api_key
     engine = CropEchoEngine(lat, lon, crop_type=crop, agro_api_key=AGRO_API_KEY, weather_api_key=WEATHER_API_KEY)
     
     # NEW: Run the weather scan!
     weather_alert = engine.fetch_weather_alerts()
+    forecast_alerts = engine.fetch_forecast_alerts()
     # Calculate Growth Stage dynamically
     stage_name, stage_num = engine.get_growth_stage(sowing_date_str) 
 
@@ -632,6 +686,9 @@ def dashboard():
                            farm=current_farm,
                            all_farms=current_user.farms,
                            weather_alert=weather_alert,
+                           forecast_alerts=forecast_alerts,
+                           sowing_date_value=sowing_date_value,
+                           sowing_date_is_default=sowing_date_is_default,
                            projected_yield=projected_yield,
                            sustainability=sustainability,
                            stage_name=stage_name, 

@@ -67,6 +67,37 @@
         .ai-disclaimer { margin: 0.85rem 0 0; padding-top: 0.6rem; border-top: 1px dashed rgba(146, 64, 14, 0.3); font-size: 0.78rem; color: #78350f; line-height: 1.4; }
         .telemetry-note { margin: 0.9rem 0 0; font-size: 0.78rem; color: #475569; line-height: 1.45; }
 
+        /* Accessibility helper */
+        .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
+
+        /* Sowing date inline editor & GDD note */
+        .sowing-date-bar { margin-top: 1rem; padding-top: 0.85rem; border-top: 1px solid #e2e8f0; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.65rem; font-size: 0.82rem; color: #334155; }
+        .sowing-date-form { display: inline-flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; }
+        .sowing-date-input { padding: 0.38rem 0.6rem; border: 1px solid #cbd5e1; border-radius: 8px; font-family: inherit; font-size: 0.82rem; color: #0f172a; background: #ffffff; }
+        .sowing-date-hint { display: block; width: 100%; font-size: 0.74rem; color: #475569; margin-top: 0.1rem; }
+        .gdd-note { margin: 0.75rem 0 0; font-size: 0.76rem; color: #475569; line-height: 1.4; }
+
+        /* Upcoming Weather Alerts (5-Day Forecast) */
+        .forecast-alert-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.75rem; }
+        .forecast-alert-item { padding: 0.85rem 1rem; border-radius: 12px; border: 1px solid #e2e8f0; }
+        .forecast-alert-warning { background: #fffbeb; border-color: #fcd34d; }
+        .forecast-alert-danger { background: #fef2f2; border-color: #fca5a5; }
+        .forecast-alert-header { display: flex; align-items: center; gap: 0.55rem; flex-wrap: wrap; margin-bottom: 0.3rem; }
+        .forecast-alert-icon { font-size: 1rem; flex-shrink: 0; }
+        .forecast-alert-warning .forecast-alert-icon { color: #b45309; }
+        .forecast-alert-danger .forecast-alert-icon { color: #b91c1c; }
+        .forecast-alert-date { display: inline-block; padding: 2px 8px; border-radius: 6px; font-size: 0.72rem; font-weight: 700; letter-spacing: 0.01em; }
+        .forecast-alert-warning .forecast-alert-date { background: #fef3c7; color: #78350f; }
+        .forecast-alert-danger .forecast-alert-date { background: #fee2e2; color: #7f1d1d; }
+        .forecast-alert-title { font-size: 0.9rem; font-weight: 700; }
+        .forecast-alert-warning .forecast-alert-title { color: #92400e; }
+        .forecast-alert-danger .forecast-alert-title { color: #991b1b; }
+        .forecast-alert-message { margin: 0; font-size: 0.84rem; line-height: 1.45; }
+        .forecast-alert-warning .forecast-alert-message { color: #78350f; }
+        .forecast-alert-danger .forecast-alert-message { color: #7f1d1d; }
+        .forecast-empty-note { margin: 0; padding: 0.85rem 1rem; border-radius: 12px; background: #f0fdf4; border: 1px solid #bbf7d0; color: #166534; font-size: 0.88rem; }
+        .forecast-unavailable-note { margin: 0; padding: 0.85rem 1rem; border-radius: 12px; background: #f8fafc; border: 1px solid #e2e8f0; color: #334155; font-size: 0.86rem; }
+
         /* Push Notification (Toast) Styles */
         .toast-container { position: fixed; top: 80px; right: 20px; z-index: 9999; display: flex; flex-direction: column; gap: 10px; pointer-events: none; }
         .toast-card { background: white; border-left: 5px solid #ef4444; padding: 16px 24px; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.15); min-width: 280px; transform: translateX(120%); transition: transform 0.4s cubic-bezier(0.175, 0.885, 0.32, 1.275); pointer-events: auto; }
@@ -130,6 +161,25 @@
                         {% endif %}
                     {% endfor %}
                 </div>
+
+                {% if farm %}
+                <div class="sowing-date-bar">
+                    <span>
+                        Sowing Date:
+                        <strong>{% if sowing_date_is_default or not sowing_date_value %}Default baseline (2026-01-15){% else %}{{ sowing_date_value }}{% endif %}</strong>
+                    </span>
+                    <form action="/farm/{{ farm.id }}/sowing-date" method="POST" class="sowing-date-form">
+                        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                        <label for="farm-sowing-date" class="sr-only">Sowing date</label>
+                        <input id="farm-sowing-date" type="date" name="sowing_date" value="{{ sowing_date_value }}" class="sowing-date-input">
+                        <button type="submit" class="btn-jump" style="background: #2d6a4f; color: white; padding: 0.42rem 0.9rem; font-size: 0.78rem;">Save</button>
+                    </form>
+                    <small class="sowing-date-hint">Leave blank and click Save to clear and revert to the default baseline.</small>
+                </div>
+                {% endif %}
+                <p class="gdd-note">
+                    Note: GDD uses a current-temperature snapshot estimate until multi-day weather history is integrated.
+                </p>
             </div>
 
             <div class="dash-card">
@@ -148,7 +198,7 @@
                 
                 <div style="display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; margin-bottom:1rem;">
                     <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-                        <h1 style="margin:0; color: #1b4332; font-size: 1.17rem; font-weight: 700;">
+                        <h1 style="margin:0; color: #1b4332; font-size: 1.55rem; line-height: 1.25; font-weight: 700;">
                             {% if farm %}{{ farm.name }}{% else %}Satellite Field Explorer{% endif %}
                         </h1>
                         {% if farm %}
@@ -252,6 +302,33 @@
             </div>
             {% endif %}
 
+            <div class="dash-card" aria-labelledby="forecast-alerts-heading">
+                <h2 id="forecast-alerts-heading" style="color: #1b4332; margin-top: 0; margin-bottom: 1rem; font-size: 1.17rem; display: flex; align-items: center; gap: 0.5rem;">
+                    <i class="ph-fill ph-cloud-sun"></i> Upcoming Weather Alerts (5-Day Forecast)
+                </h2>
+                {% if forecast_alerts and forecast_alerts.available %}
+                    {% if forecast_alerts.alerts %}
+                    <ul class="forecast-alert-list">
+                        {% for alert in forecast_alerts.alerts %}
+                        {% set severity = 'danger' if alert.type == 'danger' else 'warning' %}
+                        <li class="forecast-alert-item forecast-alert-{{ severity }}">
+                            <div class="forecast-alert-header">
+                                <i class="ph-fill {{ 'ph-warning-octagon' if severity == 'danger' else 'ph-warning' }} forecast-alert-icon" aria-hidden="true"></i>
+                                <span class="forecast-alert-date">{{ alert.date }}</span>
+                                <strong class="forecast-alert-title">{{ alert.title }}</strong>
+                            </div>
+                            <p class="forecast-alert-message">{{ alert.message }}</p>
+                        </li>
+                        {% endfor %}
+                    </ul>
+                    {% else %}
+                    <p class="forecast-empty-note">No severe weather alerts in the next 5 days.</p>
+                    {% endif %}
+                {% else %}
+                <p class="forecast-unavailable-note">5-day forecast unavailable (configure OPENWEATHER_API_KEY or retry later).</p>
+                {% endif %}
+            </div>
+
             <div class="dash-card" style="background: #fffbeb; border: 2px solid #f59e0b;">
                 
                 <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 1.5rem;">
@@ -319,6 +396,11 @@
                     <option value="Paddy" {% if current_crop == 'Paddy' %}selected{% endif %}>Paddy</option>
                     <option value="Cotton" {% if current_crop == 'Cotton' %}selected{% endif %}>Cotton</option>
                 </select>
+            </div>
+
+            <div class="form-group">
+                <label for="reg-sowing-date">Sowing Date (Optional)</label>
+                <input id="reg-sowing-date" type="date" name="sowing_date">
             </div>
 
             <div style="display: flex; gap: 10px; margin-top: 2rem;">

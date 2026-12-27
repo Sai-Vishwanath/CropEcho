@@ -85,11 +85,16 @@ class DashboardAccess(unittest.TestCase):
         sat_spec = importlib.util.spec_from_file_location("core.satellite_service", repo / "core/satellite_service.py")
         sat_mod = importlib.util.module_from_spec(sat_spec)
         sat_spec.loader.exec_module(sat_mod)
+        sus_spec = importlib.util.spec_from_file_location("core.sustainability_service", repo / "core/sustainability_service.py")
+        sus_mod = importlib.util.module_from_spec(sus_spec)
+        sus_spec.loader.exec_module(sus_mod)
         core_pkg = ModuleType("core")
         core_pkg.__path__ = [str(repo / "core")]
         core_pkg.satellite_service = sat_mod
+        core_pkg.sustainability_service = sus_mod
         modules["core"] = core_pkg
         modules["core.satellite_service"] = sat_mod
+        modules["core.sustainability_service"] = sus_mod
 
         spec = importlib.util.spec_from_file_location("dashboard_fixture", root / "app.py")
         a = importlib.util.module_from_spec(spec)
@@ -1225,6 +1230,78 @@ class DashboardAccess(unittest.TestCase):
                     orch = a.db.session.get(a.Farm, orchard_id)
                     orch.boundary_coords = None
                     a.db.session.commit()
+
+    def test_sustainability_routes_isolation_and_privacy_benchmark(self):
+        a = self.app_module
+        orchard_id = self.ids["Orchard"]
+        grove_id = self.ids["Grove"]
+        meadow_id = self.ids["Meadow"]
+        tok = self.csrf_token(self.alice)
+        today = date.today().isoformat()
+
+        # Anonymous blocked (302 -> /login)
+        self.assertEqual(self.anonymous.get(f"/farm/{orchard_id}/sustainability").status_code, 302)
+        # Missing CSRF blocked (400)
+        self.assertEqual(self.alice.post(f"/farm/{orchard_id}/irrigation", data={"irrigation_date": today, "runtime_minutes": "60", "flow_lpm": "100"}).status_code, 400)
+        # Foreign & missing blocked (404)
+        self.assertEqual(self.alice.get(f"/farm/{meadow_id}/sustainability").status_code, 404)
+        self.assertEqual(self.alice.post(f"/farm/{meadow_id}/irrigation", data={"csrf_token": tok, "irrigation_date": today, "runtime_minutes": "60", "flow_lpm": "100"}).status_code, 404)
+        self.assertEqual(self.alice.post(f"/farm/{meadow_id}/harvest", data={"csrf_token": tok, "harvest_date": today, "yield_tonnes": "4.0"}).status_code, 404)
+
+        # Validation rejects future date, negative/zero runtime, NaN
+        future = (date.today() + timedelta(days=2)).isoformat()
+        self.assertEqual(self.alice.post(f"/farm/{orchard_id}/irrigation", data={"csrf_token": tok, "irrigation_date": future, "runtime_minutes": "60", "flow_lpm": "100"}).status_code, 400)
+        self.assertEqual(self.alice.post(f"/farm/{orchard_id}/irrigation", data={"csrf_token": tok, "irrigation_date": today, "runtime_minutes": "0", "flow_lpm": "100"}).status_code, 400)
+        self.assertEqual(self.alice.post(f"/farm/{orchard_id}/harvest", data={"csrf_token": tok, "harvest_date": today, "yield_tonnes": "nan"}).status_code, 400)
+
+        try:
+            # Valid pump log + harvest for Orchard -> 600 min * 100 L/min = 60 m^3; 0.12 t = 120 kg -> WUE 2.0
+            r_irr = self.alice.post(f"/farm/{orchard_id}/irrigation", data={
+                "csrf_token": tok, "irrigation_date": today, "runtime_minutes": "600", "flow_lpm": "100", "energy_kwh": "12", "note": "CRI run",
+            })
+            self.assertEqual(r_irr.status_code, 302)
+            r_harv = self.alice.post(f"/farm/{orchard_id}/harvest", data={
+                "csrf_token": tok, "harvest_date": today, "yield_tonnes": "0.12", "note": "Trial harvest",
+            })
+            self.assertEqual(r_harv.status_code, 302)
+
+            # With only 1 farm logged (<3 cohort), peer benchmark stays locked
+            page_locked = self.alice.get(f"/farm/{orchard_id}/sustainability")
+            self.assertEqual(page_locked.status_code, 200)
+            self.assertIn("2.0 kg/m", page_locked.text)
+            self.assertIn("Peer Benchmark Locked", page_locked.text)
+            self.assertNotIn("Meadow", page_locked.text)
+
+            # Log Grove (Alice) and Meadow (Bob) -> cohort reaches 3 distinct Wheat farms!
+            bob_tok = self.csrf_token(self.bob)
+            self.assertEqual(self.alice.post(f"/farm/{grove_id}/irrigation", data={"csrf_token": tok, "irrigation_date": today, "runtime_minutes": "1000", "flow_lpm": "100"}).status_code, 302)
+            self.assertEqual(self.alice.post(f"/farm/{grove_id}/harvest", data={"csrf_token": tok, "harvest_date": today, "yield_tonnes": "0.10"}).status_code, 302)
+            self.assertEqual(self.bob.post(f"/farm/{meadow_id}/irrigation", data={"csrf_token": bob_tok, "irrigation_date": today, "runtime_minutes": "1000", "flow_lpm": "100"}).status_code, 302)
+            self.assertEqual(self.bob.post(f"/farm/{meadow_id}/harvest", data={"csrf_token": bob_tok, "harvest_date": today, "yield_tonnes": "0.15"}).status_code, 302)
+
+            page_open = self.alice.get(f"/farm/{orchard_id}/sustainability")
+            self.assertEqual(page_open.status_code, 200)
+            self.assertIn("3 Wheat farms", page_open.text)
+            self.assertIn("100th percentile", page_open.text)
+            self.assertIn("1.5 kg/m", page_open.text)
+            # Bob's private farm name MUST NEVER appear on Alice's benchmark page!
+            self.assertNotIn("Meadow", page_open.text)
+
+            # Cross-farm delete blocked (404); owner delete succeeds
+            with a.app.app_context():
+                bob_log_id = a.IrrigationLog.query.filter_by(farm_id=meadow_id).first().id
+                alice_log_id = a.IrrigationLog.query.filter_by(farm_id=orchard_id).first().id
+            self.assertEqual(self.alice.post(f"/farm/{orchard_id}/irrigation/{bob_log_id}/delete", data={"csrf_token": tok}).status_code, 404)
+            self.assertEqual(self.alice.post(f"/farm/{orchard_id}/irrigation/{alice_log_id}/delete", data={"csrf_token": tok}).status_code, 302)
+
+            # Dashboard shows link to Sustainability Tracker
+            dash = self.alice.get(f"/dashboard?farm_id={orchard_id}")
+            self.assertIn(f"/farm/{orchard_id}/sustainability", dash.text)
+        finally:
+            with a.app.app_context():
+                a.IrrigationLog.query.delete()
+                a.HarvestRecord.query.delete()
+                a.db.session.commit()
 
 
 if __name__ == "__main__":

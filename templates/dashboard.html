@@ -323,6 +323,9 @@
                 <canvas id="moistureChart" style="margin-top: 2rem;"></canvas>
                 <p class="telemetry-note">
                     Telemetry note: Soil moisture for saved farms is simulated telemetry, and NPK values are crop baseline estimates (not physical sensor readings).
+                    {% if farm %}
+                        <a href="/farm/{{ farm.id }}/sustainability" style="display:inline-block; margin-left:6px; color:#1b4332; font-weight:700; text-decoration:underline;">Open Water Pump &amp; Sustainability Tracker &rarr;</a>
+                    {% endif %}
                 </p>
             </div>
 

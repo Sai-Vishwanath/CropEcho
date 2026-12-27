@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sustainability &amp; Water Pump | {{ farm.name }}</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <style>
+        .navbar { z-index: 1000; position: sticky; top: 0; }
+        .sus-main { padding: 2.5rem 6% 4rem; max-width: 1180px; margin: 0 auto; display: flex; flex-direction: column; gap: 1.75rem; }
+        .sus-card { background: #ffffff; border-radius: 20px; padding: 1.75rem 2rem; border: 1px solid #e2e8f0; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03); min-width: 0; }
+        .sus-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1.5rem; }
+        .sus-grid > * { min-width: 0; }
+        .badge-pill { display: inline-flex; align-items: center; gap: 0.35rem; padding: 4px 12px; border-radius: 999px; font-size: 0.82rem; font-weight: 700; border: 1px solid transparent; }
+        .tone-green { background: #dcfce7; color: #166534; border-color: #86efac; }
+        .tone-amber { background: #fef3c7; color: #92400e; border-color: #fcd34d; }
+        .tone-slate { background: #f1f5f9; color: #334155; border-color: #cbd5e1; }
+        .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.9rem; margin-bottom: 0.9rem; }
+        .form-field { display: flex; flex-direction: column; gap: 0.3rem; }
+        .form-field label { font-size: 0.85rem; font-weight: 700; color: #1e293b; }
+        .form-field input { padding: 0.6rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-family: inherit; font-size: 0.92rem; }
+        .btn-primary { background: #1b4332; color: #ffffff; border: none; border-radius: 10px; padding: 0.7rem 1.2rem; font-weight: 700; cursor: pointer; font-family: inherit; }
+        .btn-primary:hover { background: #2d6a4f; }
+        .btn-delete { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 8px; padding: 4px 10px; font-size: 0.8rem; font-weight: 700; cursor: pointer; font-family: inherit; }
+        table.data-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+        table.data-table th, table.data-table td { text-align: left; padding: 0.65rem 0.5rem; border-bottom: 1px solid #e2e8f0; color: #1e293b; }
+        table.data-table th { color: #475569; font-weight: 700; font-size: 0.82rem; }
+        .muted-note { color: #475569; font-size: 0.85rem; line-height: 1.5; margin: 0.5rem 0 0; }
+        .alert-err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 10px; padding: 0.75rem 1rem; font-weight: 600; font-size: 0.9rem; }
+        @media (max-width: 860px) { .sus-grid, .form-row { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body style="background-color: #f8fafc;">
+
+    <nav class="navbar">
+        <a href="/" class="brand"><i class="ph-fill ph-leaf" aria-hidden="true"></i> CropEcho</a>
+        <div class="nav-links">
+            <a href="/dashboard?farm_id={{ farm.id }}">← Back to Dashboard</a>
+            <a href="/farm/{{ farm.id }}/registry">Risk Registry</a>
+        </div>
+    </nav>
+
+    <main class="sus-main">
+        <div>
+            <h1 style="color: #1b4332; margin: 0 0 0.35rem; font-size: 1.8rem;">
+                <i class="ph-fill ph-drop" aria-hidden="true"></i> Sustainability &amp; Water Pump Tracker
+            </h1>
+            <p style="color: #475569; margin: 0;">
+                Actual water pumped vs. harvest yield for <strong>{{ farm.name }}</strong> ({{ farm.crop_type }}).
+            </p>
+        </div>
+
+        {% if error %}
+            <p class="alert-err" role="alert">{{ error }}</p>
+        {% endif %}
+
+        <!-- Top row: Pump Advice + Anonymized Peer Benchmark -->
+        <div class="sus-grid">
+            <section class="sus-card">
+                <h2 style="margin: 0 0 0.75rem; color: #1b4332; font-size: 1.2rem;">
+                    <i class="ph-bold ph-waves" aria-hidden="true"></i> Smart Pump Recommendation
+                </h2>
+                <span class="badge-pill tone-{{ recommendation.tone }}">{{ recommendation.badge }}</span>
+                <p style="color: #1e293b; margin: 0.85rem 0 0; line-height: 1.55;">{{ recommendation.reason }}</p>
+                <p class="muted-note">
+                    Uses latest soil moisture (simulated telemetry when using simulator) plus the 5-day weather forecast. Always inspect your field before adjusting irrigation.
+                </p>
+            </section>
+
+            <section class="sus-card">
+                <h2 style="margin: 0 0 0.75rem; color: #1b4332; font-size: 1.2rem;">
+                    <i class="ph-bold ph-chart-bar" aria-hidden="true"></i> Water Use Efficiency Benchmark
+                </h2>
+                {% if reference_wue %}
+                    <p style="margin: 0 0 0.6rem; color: #1e293b;">
+                        Approximate {{ farm.crop_type }} reference: <strong>{{ reference_wue }} kg/m&sup3;</strong>
+                    </p>
+                {% endif %}
+                {% if latest_wue is not none %}
+                    <p style="margin: 0 0 0.6rem; color: #1b4332; font-size: 1.15rem; font-weight: 700;">
+                        Your latest WUE ({{ latest_year }}): {{ latest_wue }} kg/m&sup3;
+                    </p>
+                {% else %}
+                    <p style="margin: 0 0 0.6rem; color: #475569;">
+                        Your WUE: <strong>Pending</strong> (log both pump runs and a harvest for the same year).
+                    </p>
+                {% endif %}
+
+                {% if benchmark.available %}
+                    <span class="badge-pill {% if benchmark.status == 'above_median' %}tone-green{% elif benchmark.status == 'below_median' %}tone-amber{% else %}tone-slate{% endif %}">
+                        {{ benchmark.percentile }}th percentile &middot; {{ benchmark.cohort_size }} {{ farm.crop_type }} farms
+                    </span>
+                    <p class="muted-note">
+                        Anonymized peer median: <strong>{{ benchmark.median_wue }} kg/m&sup3;</strong>. Individual farm identities are never exposed.
+                    </p>
+                {% else %}
+                    <span class="badge-pill tone-slate">Peer Benchmark Locked</span>
+                    <p class="muted-note">{{ benchmark.message }}</p>
+                {% endif %}
+            </section>
+        </div>
+
+        <!-- Year-over-Year Chart + Table -->
+        <section class="sus-card">
+            <h2 style="margin: 0 0 1rem; color: #1b4332; font-size: 1.2rem;">
+                <i class="ph-bold ph-chart-line-up" aria-hidden="true"></i> Year-over-Year Water vs. Yield
+            </h2>
+            {% if yearly %}
+                <canvas id="yoyChart" style="max-height: 240px; margin-bottom: 1.25rem;"></canvas>
+                <div style="overflow-x: auto;">
+                    <table class="data-table">
+                        <thead>
+                            <tr>
+                                <th>Year</th>
+                                <th>Water Pumped (m&sup3;)</th>
+                                <th>Harvest Yield (tonnes)</th>
+                                <th>Energy (kWh)</th>
+                                <th>WUE (kg/m&sup3;)</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            {% for row in yearly %}
+                            <tr>
+                                <td><strong>{{ row.year }}</strong></td>
+                                <td>{{ row.water_m3 }}</td>
+                                <td>{{ row.yield_tonnes }}</td>
+                                <td>{{ row.energy_kwh if row.energy_kwh is not none else '—' }}</td>
+                                <td>{{ row.wue_kg_per_m3 if row.wue_kg_per_m3 is not none else 'Pending' }}</td>
+                            </tr>
+                            {% endfor %}
+                        </tbody>
+                    </table>
+                </div>
+            {% else %}
+                <p style="color: #475569; margin: 0;">No irrigation or harvest records yet. Use the forms below to start tracking your pump usage and yields.</p>
+            {% endif %}
+        </section>
+
+        <!-- Logging Forms -->
+        <div class="sus-grid">
+            <section class="sus-card">
+                <h2 style="margin: 0 0 1rem; color: #1b4332; font-size: 1.2rem;">
+                    <i class="ph-bold ph-plus-circle" aria-hidden="true"></i> Log Water Pump Run
+                </h2>
+                <form action="/farm/{{ farm.id }}/irrigation" method="POST">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <div class="form-row">
+                        <div class="form-field">
+                            <label for="irr-date">Date</label>
+                            <input id="irr-date" type="date" name="irrigation_date" value="{{ today_iso }}" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="irr-runtime">Pump Runtime (minutes)</label>
+                            <input id="irr-runtime" type="number" name="runtime_minutes" min="1" max="1440" step="1" placeholder="e.g. 60" required>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-field">
+                            <label for="irr-flow">Pump Flow Rate (L/min)</label>
+                            <input id="irr-flow" type="number" name="flow_lpm" min="1" max="10000" step="0.1" placeholder="e.g. 120" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="irr-kwh">Energy Used (kWh, optional)</label>
+                            <input id="irr-kwh" type="number" name="energy_kwh" min="0" max="5000" step="0.1" placeholder="e.g. 3.5">
+                        </div>
+                    </div>
+                    <div class="form-field" style="margin-bottom: 1rem;">
+                        <label for="irr-note">Note (optional)</label>
+                        <input id="irr-note" type="text" name="note" maxlength="200" placeholder="e.g. Morning CRI irrigation">
+                    </div>
+                    <button type="submit" class="btn-primary">Save Pump Log</button>
+                </form>
+            </section>
+
+            <section class="sus-card">
+                <h2 style="margin: 0 0 1rem; color: #1b4332; font-size: 1.2rem;">
+                    <i class="ph-bold ph-grains" aria-hidden="true"></i> Log Harvest Yield
+                </h2>
+                <form action="/farm/{{ farm.id }}/harvest" method="POST">
+                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                    <div class="form-row">
+                        <div class="form-field">
+                            <label for="harv-date">Harvest Date</label>
+                            <input id="harv-date" type="date" name="harvest_date" value="{{ today_iso }}" required>
+                        </div>
+                        <div class="form-field">
+                            <label for="harv-yield">Yield (tonnes)</label>
+                            <input id="harv-yield" type="number" name="yield_tonnes" min="0.01" max="10000" step="0.01" placeholder="e.g. 4.2" required>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-field">
+                            <label for="harv-area">Area Harvested (ha, optional)</label>
+                            <input id="harv-area" type="number" name="area_ha" min="0.01" max="10000" step="0.01" placeholder="e.g. 1.0">
+                        </div>
+                        <div class="form-field">
+                            <label for="harv-note">Note (optional)</label>
+                            <input id="harv-note" type="text" name="note" maxlength="200" placeholder="e.g. Rabi season harvest">
+                        </div>
+                    </div>
+                    <button type="submit" class="btn-primary">Save Harvest Record</button>
+                </form>
+            </section>
+        </div>
+
+        <!-- Recent Logs -->
+        <div class="sus-grid">
+            <section class="sus-card">
+                <h2 style="margin: 0 0 0.85rem; color: #1b4332; font-size: 1.15rem;">Recent Pump Logs</h2>
+                {% if irrigation_logs %}
+                    <div style="overflow-x: auto;">
+                        <table class="data-table">
+                            <thead>
+                                <tr><th>Date</th><th>Runtime</th><th>Water (m&sup3;)</th><th>Action</th></tr>
+                            </thead>
+                            <tbody>
+                                {% for log in irrigation_logs %}
+                                <tr>
+                                    <td>{{ log.irrigation_date.isoformat() }}</td>
+                                    <td>{{ log.runtime_minutes | int }} min</td>
+                                    <td>{{ log.water_m3 }}</td>
+                                    <td>
+                                        <form action="/farm/{{ farm.id }}/irrigation/{{ log.id }}/delete" method="POST" style="margin:0;">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-delete">Delete</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                {% else %}
+                    <p class="muted-note">No pump logs recorded yet.</p>
+                {% endif %}
+            </section>
+
+            <section class="sus-card">
+                <h2 style="margin: 0 0 0.85rem; color: #1b4332; font-size: 1.15rem;">Recent Harvest Records</h2>
+                {% if harvest_records %}
+                    <div style="overflow-x: auto;">
+                        <table class="data-table">
+                            <thead>
+                                <tr><th>Date</th><th>Yield (t)</th><th>Note</th><th>Action</th></tr>
+                            </thead>
+                            <tbody>
+                                {% for rec in harvest_records %}
+                                <tr>
+                                    <td>{{ rec.harvest_date.isoformat() }}</td>
+                                    <td>{{ rec.yield_tonnes }}</td>
+                                    <td>{{ rec.note or '—' }}</td>
+                                    <td>
+                                        <form action="/farm/{{ farm.id }}/harvest/{{ rec.id }}/delete" method="POST" style="margin:0;">
+                                            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                            <button type="submit" class="btn-delete">Delete</button>
+                                        </form>
+                                    </td>
+                                </tr>
+                                {% endfor %}
+                            </tbody>
+                        </table>
+                    </div>
+                {% else %}
+                    <p class="muted-note">No harvest records logged yet.</p>
+                {% endif %}
+            </section>
+        </div>
+    </main>
+
+    <input type="hidden" id="yoy-json" value='{{ yearly | tojson }}'>
+    <script>
+        (function () {
+            const canvas = document.getElementById('yoyChart');
+            const holder = document.getElementById('yoy-json');
+            if (!canvas || !holder) return;
+            let rows = [];
+            try { rows = JSON.parse(holder.value); } catch (_) { return; }
+            if (!Array.isArray(rows) || rows.length === 0) return;
+            new Chart(canvas.getContext('2d'), {
+                type: 'bar',
+                data: {
+                    labels: rows.map(r => String(r.year)),
+                    datasets: [
+                        {
+                            label: 'Water Pumped (m³)',
+                            data: rows.map(r => r.water_m3),
+                            backgroundColor: 'rgba(37, 99, 235, 0.25)',
+                            borderColor: '#1d4ed8',
+                            borderWidth: 1.5,
+                            yAxisID: 'yWater'
+                        },
+                        {
+                            label: 'WUE (kg/m³)',
+                            data: rows.map(r => r.wue_kg_per_m3),
+                            type: 'line',
+                            borderColor: '#166534',
+                            backgroundColor: '#166534',
+                            tension: 0.25,
+                            spanGaps: true,
+                            yAxisID: 'yWue'
+                        }
+                    ]
+                },
+                options: {
+                    responsive: true,
+                    animation: false,
+                    scales: {
+                        yWater: { type: 'linear', position: 'left', beginAtZero: true, title: { display: true, text: 'm³' } },
+                        yWue: { type: 'linear', position: 'right', beginAtZero: true, grid: { drawOnChartArea: false }, title: { display: true, text: 'kg/m³' } }
+                    }
+                }
+            });
+        })();
+    </script>
+</body>
+</html>

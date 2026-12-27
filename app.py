@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from inference.predict_disease import predict_wheat_disease
 from inference.predict_grain import predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
-from core import satellite_service
+from core import satellite_service, sustainability_service
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -248,6 +248,36 @@ class Farm(db.Model):
     records = db.relationship('FieldRecord', backref='farm', lazy=True, cascade='all, delete-orphan')
     scans = db.relationship('ScanHistory', backref='farm', lazy=True, cascade='all, delete-orphan')
     satellite_polygons = db.relationship('SatellitePolygon', backref='farm', lazy=True, cascade='all, delete-orphan')
+    irrigation_logs = db.relationship('IrrigationLog', backref='farm', lazy=True, cascade='all, delete-orphan')
+    harvest_records = db.relationship('HarvestRecord', backref='farm', lazy=True, cascade='all, delete-orphan')
+
+class IrrigationLog(db.Model):
+    __tablename__ = 'irrigation_log'
+    __table_args__ = (
+        db.Index('ix_irrigation_farm_date', 'farm_id', 'irrigation_date'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='CASCADE'), nullable=False)
+    irrigation_date = db.Column(db.Date, nullable=False)
+    runtime_minutes = db.Column(db.Float, nullable=False)
+    flow_lpm = db.Column(db.Float, nullable=False)
+    water_m3 = db.Column(db.Float, nullable=False)
+    energy_kwh = db.Column(db.Float, nullable=True)
+    note = db.Column(db.String(200), nullable=True)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+class HarvestRecord(db.Model):
+    __tablename__ = 'harvest_record'
+    __table_args__ = (
+        db.Index('ix_harvest_farm_date', 'farm_id', 'harvest_date'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='CASCADE'), nullable=False)
+    harvest_date = db.Column(db.Date, nullable=False)
+    yield_tonnes = db.Column(db.Float, nullable=False)
+    area_ha = db.Column(db.Float, nullable=True)
+    note = db.Column(db.String(200), nullable=True)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 class SatellitePolygon(db.Model):
     __tablename__ = 'satellite_polygon'
@@ -320,6 +350,8 @@ def init_db():
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_field_record_farm_ts ON field_record (farm_id, timestamp)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_scan_history_farm_ts ON scan_history (farm_id, timestamp)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ndvi_obs_poly_date ON ndvi_observation (polygon_id, scene_date)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_irrigation_farm_date ON irrigation_log (farm_id, irrigation_date)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_harvest_farm_date ON harvest_record (farm_id, harvest_date)"))
 
 
 @app.cli.command('init-db')
@@ -1221,6 +1253,214 @@ def proxy_ndvi_tile(farm_id, image_id, z, x, y):
     resp = Response(tile_bytes, mimetype=ctype)
     resp.headers['Cache-Control'] = 'private, max-age=86400'
     return resp
+
+
+def _parse_past_or_today_date(raw_value, label):
+    cleaned = (raw_value or '').strip()
+    if len(cleaned) != 10:
+        return None, f"{label} must be in YYYY-MM-DD format."
+    try:
+        parsed = datetime.strptime(cleaned, "%Y-%m-%d").date()
+    except ValueError:
+        return None, f"{label} must be in YYYY-MM-DD format."
+    today = datetime.now(timezone.utc).date()
+    if parsed > today:
+        return None, f"{label} cannot be in the future."
+    if (today - parsed).days > 3650:
+        return None, f"{label} cannot be older than 10 years."
+    return parsed, None
+
+
+def _parse_bounded_float(raw_value, low, high, label, optional=False):
+    cleaned = (raw_value or '').strip()
+    if not cleaned:
+        if optional:
+            return None, None
+        return None, f"{label} is required."
+    try:
+        val = float(cleaned)
+    except ValueError:
+        return None, f"{label} must be a valid number."
+    if not math.isfinite(val) or not (low <= val <= high):
+        return None, f"{label} must be between {low} and {high}."
+    return val, None
+
+
+def _compute_peer_wues_for_crop(crop_type):
+    """Return anonymous latest-year WUE floats across all farms of a crop."""
+    farms = Farm.query.filter_by(crop_type=crop_type).all()
+    if len(farms) < sustainability_service.MIN_PEER_COHORT:
+        return []
+    farm_ids = [f.id for f in farms]
+    irr_by_farm = {}
+    for row in IrrigationLog.query.filter(IrrigationLog.farm_id.in_(farm_ids)).all():
+        irr_by_farm.setdefault(row.farm_id, []).append({"date": row.irrigation_date, "water_m3": row.water_m3, "energy_kwh": row.energy_kwh})
+    harv_by_farm = {}
+    for row in HarvestRecord.query.filter(HarvestRecord.farm_id.in_(farm_ids)).all():
+        harv_by_farm.setdefault(row.farm_id, []).append({"date": row.harvest_date, "yield_tonnes": row.yield_tonnes})
+    peer_wues = []
+    for fid in farm_ids:
+        yearly = sustainability_service.compute_yearly_wue(irr_by_farm.get(fid, []), harv_by_farm.get(fid, []))
+        wue_years = [r["wue_kg_per_m3"] for r in yearly if r["wue_kg_per_m3"] is not None]
+        if wue_years:
+            peer_wues.append(wue_years[-1])
+    return peer_wues
+
+
+@app.route('/farm/<int:farm_id>/sustainability')
+@login_required
+def farm_sustainability(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+    irr_logs = (
+        IrrigationLog.query.filter_by(farm_id=farm.id)
+        .order_by(IrrigationLog.irrigation_date.desc(), IrrigationLog.id.desc())
+        .limit(100)
+        .all()
+    )
+    harv_rows = (
+        HarvestRecord.query.filter_by(farm_id=farm.id)
+        .order_by(HarvestRecord.harvest_date.desc(), HarvestRecord.id.desc())
+        .limit(100)
+        .all()
+    )
+    yearly = sustainability_service.compute_yearly_wue(
+        [{"date": r.irrigation_date, "water_m3": r.water_m3, "energy_kwh": r.energy_kwh} for r in irr_logs],
+        [{"date": r.harvest_date, "yield_tonnes": r.yield_tonnes} for r in harv_rows],
+    )
+    wue_rows = [r for r in yearly if r["wue_kg_per_m3"] is not None]
+    latest_wue = wue_rows[-1]["wue_kg_per_m3"] if wue_rows else None
+    latest_year = wue_rows[-1]["year"] if wue_rows else None
+
+    latest_rec = FieldRecord.query.filter_by(farm_id=farm.id).order_by(FieldRecord.timestamp.desc()).first()
+    engine = CropEchoEngine(farm.center_lat, farm.center_lon, crop_type=farm.crop_type, agro_api_key=AGRO_API_KEY, weather_api_key=WEATHER_API_KEY)
+    forecast_alerts = engine.fetch_forecast_alerts()
+    recommendation = sustainability_service.recommend_irrigation(
+        farm.crop_type,
+        latest_rec.moisture if latest_rec else None,
+        forecast_alerts,
+    )
+    peer_wues = _compute_peer_wues_for_crop(farm.crop_type)
+    benchmark = sustainability_service.compute_peer_benchmark(latest_wue, peer_wues)
+    reference_wue = sustainability_service.REFERENCE_WUE_KG_PER_M3.get(farm.crop_type)
+
+    return render_template(
+        'sustainability.html',
+        farm=farm,
+        irrigation_logs=irr_logs,
+        harvest_records=harv_rows,
+        yearly=yearly,
+        latest_wue=latest_wue,
+        latest_year=latest_year,
+        recommendation=recommendation,
+        benchmark=benchmark,
+        reference_wue=reference_wue,
+        today_iso=datetime.now(timezone.utc).date().isoformat(),
+        error=request.args.get('error'),
+    )
+
+
+@app.route('/farm/<int:farm_id>/irrigation', methods=['POST'])
+@login_required
+def add_irrigation_log(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+    irr_date, err = _parse_past_or_today_date(request.form.get('irrigation_date'), "Irrigation date")
+    if err:
+        return err, 400
+    runtime, err = _parse_bounded_float(request.form.get('runtime_minutes'), 1.0, 1440.0, "Pump runtime (minutes)")
+    if err:
+        return err, 400
+    flow, err = _parse_bounded_float(request.form.get('flow_lpm'), 1.0, 10000.0, "Pump flow rate (L/min)")
+    if err:
+        return err, 400
+    energy, err = _parse_bounded_float(request.form.get('energy_kwh'), 0.0, 5000.0, "Energy (kWh)", optional=True)
+    if err:
+        return err, 400
+    note = (request.form.get('note') or '').strip()
+    if len(note) > 200:
+        return "Note must be 200 characters or fewer.", 400
+
+    water_m3 = sustainability_service.compute_water_m3(runtime, flow)
+    entry = IrrigationLog(
+        farm_id=farm.id,
+        irrigation_date=irr_date,
+        runtime_minutes=runtime,
+        flow_lpm=flow,
+        water_m3=water_m3,
+        energy_kwh=energy,
+        note=note or None,
+    )
+    try:
+        db.session.add(entry)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Irrigation log error: {type(e).__name__}")
+        return "Failed to save irrigation log.", 500
+    return redirect(url_for('farm_sustainability', farm_id=farm.id))
+
+
+@app.route('/farm/<int:farm_id>/irrigation/<int:log_id>/delete', methods=['POST'])
+@login_required
+def delete_irrigation_log(farm_id, log_id):
+    farm = get_owned_farm_or_404(farm_id)
+    entry = IrrigationLog.query.filter_by(id=log_id, farm_id=farm.id).first_or_404()
+    try:
+        db.session.delete(entry)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Irrigation delete error: {type(e).__name__}")
+        return "Failed to delete irrigation log.", 500
+    return redirect(url_for('farm_sustainability', farm_id=farm.id))
+
+
+@app.route('/farm/<int:farm_id>/harvest', methods=['POST'])
+@login_required
+def add_harvest_record(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+    harv_date, err = _parse_past_or_today_date(request.form.get('harvest_date'), "Harvest date")
+    if err:
+        return err, 400
+    yield_t, err = _parse_bounded_float(request.form.get('yield_tonnes'), 0.01, 10000.0, "Harvest yield (tonnes)")
+    if err:
+        return err, 400
+    area_ha, err = _parse_bounded_float(request.form.get('area_ha'), 0.01, 10000.0, "Area (ha)", optional=True)
+    if err:
+        return err, 400
+    note = (request.form.get('note') or '').strip()
+    if len(note) > 200:
+        return "Note must be 200 characters or fewer.", 400
+
+    entry = HarvestRecord(
+        farm_id=farm.id,
+        harvest_date=harv_date,
+        yield_tonnes=yield_t,
+        area_ha=area_ha,
+        note=note or None,
+    )
+    try:
+        db.session.add(entry)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Harvest record error: {type(e).__name__}")
+        return "Failed to save harvest record.", 500
+    return redirect(url_for('farm_sustainability', farm_id=farm.id))
+
+
+@app.route('/farm/<int:farm_id>/harvest/<int:rec_id>/delete', methods=['POST'])
+@login_required
+def delete_harvest_record(farm_id, rec_id):
+    farm = get_owned_farm_or_404(farm_id)
+    entry = HarvestRecord.query.filter_by(id=rec_id, farm_id=farm.id).first_or_404()
+    try:
+        db.session.delete(entry)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Harvest delete error: {type(e).__name__}")
+        return "Failed to delete harvest record.", 500
+    return redirect(url_for('farm_sustainability', farm_id=farm.id))
 
 
 @app.route('/farm/<int:farm_id>/registry')

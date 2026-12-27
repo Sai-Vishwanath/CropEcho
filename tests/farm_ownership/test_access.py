@@ -82,6 +82,15 @@ class DashboardAccess(unittest.TestCase):
             modules[name] = ModuleType(name)
             setattr(modules[name], symbol, stub)
 
+        sat_spec = importlib.util.spec_from_file_location("core.satellite_service", repo / "core/satellite_service.py")
+        sat_mod = importlib.util.module_from_spec(sat_spec)
+        sat_spec.loader.exec_module(sat_mod)
+        core_pkg = ModuleType("core")
+        core_pkg.__path__ = [str(repo / "core")]
+        core_pkg.satellite_service = sat_mod
+        modules["core"] = core_pkg
+        modules["core.satellite_service"] = sat_mod
+
         spec = importlib.util.spec_from_file_location("dashboard_fixture", root / "app.py")
         a = importlib.util.module_from_spec(spec)
         cls.enterClassContext(patch.dict(sys.modules, {**modules, spec.name: a}))
@@ -1097,6 +1106,125 @@ class DashboardAccess(unittest.TestCase):
                 finally:
                     with mig_mod.app.app_context():
                         mig_mod.db.engine.dispose()
+
+    def test_satellite_ndvi_routes_isolation_and_cooldown(self):
+        import json as _json
+
+        a = self.app_module
+        orchard_id = self.ids["Orchard"]
+        meadow_id = self.ids["Meadow"]
+        tok = self.csrf_token(self.alice)
+        headers = {"X-CSRFToken": tok}
+
+        # Anonymous blocked (401)
+        self.assertEqual(self.anonymous.get(f"/api/farm/{orchard_id}/ndvi").status_code, 401)
+        self.assertEqual(self.anonymous.post(f"/api/farm/{orchard_id}/ndvi/sync").status_code, 401)
+        self.assertEqual(self.anonymous.get(f"/api/farm/{orchard_id}/ndvi-tile/scene1/14/1/1.png").status_code, 401)
+
+        # Missing CSRF blocked (400)
+        self.assertEqual(self.alice.post(f"/api/farm/{orchard_id}/ndvi/sync").status_code, 400)
+
+        # Foreign & missing farms blocked identically (404)
+        self.assertEqual(self.alice.get(f"/api/farm/{meadow_id}/ndvi").status_code, 404)
+        self.assertEqual(self.alice.post(f"/api/farm/{meadow_id}/ndvi/sync", headers=headers).status_code, 404)
+        self.assertEqual(self.alice.get(f"/api/farm/{meadow_id}/ndvi-tile/scene1/14/1/1.png").status_code, 404)
+
+        # Missing AGRO_API_KEY -> 503
+        with patch.object(a, "AGRO_API_KEY", None):
+            self.assertEqual(self.alice.post(f"/api/farm/{orchard_id}/ndvi/sync", headers=headers).status_code, 503)
+
+        secret = "SECRET_AGRO_KEY_NEVER_LEAK"
+        small_geo = _json.dumps({
+            "type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [[[75.85, 30.90], [75.8505, 30.90], [75.8505, 30.9005], [75.85, 30.9005], [75.85, 30.90]]]},
+        })
+        big_geo = _json.dumps({
+            "type": "Feature",
+            "geometry": {"type": "Polygon", "coordinates": [[[75.85, 30.90], [75.852, 30.90], [75.852, 30.902], [75.85, 30.902], [75.85, 30.90]]]},
+        })
+
+        with patch.object(a, "AGRO_API_KEY", secret):
+            # No boundary -> 400
+            r_nob = self.alice.post(f"/api/farm/{orchard_id}/ndvi/sync", headers=headers)
+            self.assertEqual(r_nob.status_code, 400)
+            self.assertEqual(r_nob.get_json()["status"], "no_boundary")
+
+            # Smallholder < 1 ha -> 422 too_small without calling provider
+            with a.app.app_context():
+                orch = a.db.session.get(a.Farm, orchard_id)
+                orch.boundary_coords = small_geo
+                a.db.session.commit()
+            try:
+                with patch.object(a.satellite_service, "register_polygon") as m_reg:
+                    r_small = self.alice.post(f"/api/farm/{orchard_id}/ndvi/sync", headers=headers)
+                self.assertEqual(r_small.status_code, 422)
+                self.assertEqual(r_small.get_json()["status"], "too_small")
+                m_reg.assert_not_called()
+
+                # Valid > 1 ha boundary -> sync succeeds, dashboard displays Real Sentinel-2, cooldown active
+                with a.app.app_context():
+                    orch = a.db.session.get(a.Farm, orchard_id)
+                    orch.boundary_coords = big_geo
+                    a.db.session.commit()
+
+                mock_obs = [{
+                    "scene_date": date(2026, 12, 20),
+                    "source": "s2",
+                    "ndvi_mean": 0.74,
+                    "ndvi_median": 0.75,
+                    "ndvi_min": 0.50,
+                    "ndvi_max": 0.88,
+                    "ndvi_std": 0.06,
+                    "cloud_cover_pct": 4.0,
+                    "valid_pixel_pct": 96.0,
+                }]
+                with (
+                    patch.object(a.satellite_service, "register_polygon", return_value={"id": "poly_1", "area_ha": 4.2}) as m_reg,
+                    patch.object(a.satellite_service, "fetch_ndvi_history", return_value=mock_obs) as m_hist,
+                    patch.object(a.satellite_service, "fetch_latest_ndvi_scene_id", return_value="scene_ok_1") as m_scene,
+                ):
+                    r_ok = self.alice.post(f"/api/farm/{orchard_id}/ndvi/sync", headers=headers)
+                    self.assertEqual(r_ok.status_code, 200)
+                    body = r_ok.get_json()
+                    self.assertEqual(body["status"], "ready")
+                    self.assertEqual(body["latest_scene_id"], "scene_ok_1")
+                    self.assertEqual(len(body["observations"]), 1)
+                    self.assertNotIn(secret, r_ok.text)
+                    m_reg.assert_called_once()
+                    m_hist.assert_called_once()
+                    m_scene.assert_called_once()
+
+                    # Second sync within 12h hits cooldown (zero upstream calls!)
+                    r_cool = self.alice.post(f"/api/farm/{orchard_id}/ndvi/sync", headers=headers)
+                    self.assertEqual(r_cool.status_code, 200)
+                    self.assertTrue(r_cool.get_json()["cooldown_active"])
+                    self.assertEqual(m_reg.call_count, 1)
+                    self.assertEqual(m_hist.call_count, 1)
+
+                # Dashboard renders real Sentinel-2 provenance & value without exposing secret
+                dash = self.alice.get(f"/dashboard?farm_id={orchard_id}")
+                self.assertEqual(dash.status_code, 200)
+                self.assertIn("Real Sentinel-2", dash.text)
+                self.assertIn("2026-12-20", dash.text)
+                self.assertIn("0.74", dash.text)
+                self.assertNotIn(secret, dash.text)
+
+                # Tile proxy verifies scene ownership, returns nosniff, hides AGRO_API_KEY
+                self.assertEqual(self.alice.get(f"/api/farm/{orchard_id}/ndvi-tile/wrong_scene/14/1/1.png").status_code, 404)
+                with patch.object(a.satellite_service, "fetch_ndvi_tile_bytes", return_value=(b"\x89PNGok", "image/png")):
+                    r_tile = self.alice.get(f"/api/farm/{orchard_id}/ndvi-tile/scene_ok_1/14/1/1.png")
+                self.assertEqual(r_tile.status_code, 200)
+                self.assertEqual(r_tile.headers.get("X-Content-Type-Options"), "nosniff")
+                self.assertEqual(r_tile.data, b"\x89PNGok")
+                self.assertNotIn(secret.encode(), r_tile.data)
+            finally:
+                with a.app.app_context():
+                    poly = a.SatellitePolygon.query.filter_by(farm_id=orchard_id).first()
+                    if poly:
+                        a.db.session.delete(poly)
+                    orch = a.db.session.get(a.Farm, orchard_id)
+                    orch.boundary_coords = None
+                    a.db.session.commit()
 
 
 if __name__ == "__main__":

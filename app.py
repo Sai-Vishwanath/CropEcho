@@ -1,4 +1,4 @@
-from flask import Flask, abort, render_template, request, redirect, url_for, session, send_from_directory, jsonify
+from flask import Flask, Response, abort, render_template, request, redirect, url_for, session, send_from_directory, jsonify
 from functools import wraps
 import hmac
 import math
@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from inference.predict_disease import predict_wheat_disease
 from inference.predict_grain import predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
+from core import satellite_service
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -243,9 +244,46 @@ class Farm(db.Model):
     center_lon = db.Column(db.Float, nullable=False)
     sowing_date = db.Column(db.Date, nullable=True)
     user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
-    # Relationships: deleting a farm cascades to its telemetry records and scans
+    # Relationships: deleting a farm cascades to its telemetry records, scans, and satellite polygons
     records = db.relationship('FieldRecord', backref='farm', lazy=True, cascade='all, delete-orphan')
     scans = db.relationship('ScanHistory', backref='farm', lazy=True, cascade='all, delete-orphan')
+    satellite_polygons = db.relationship('SatellitePolygon', backref='farm', lazy=True, cascade='all, delete-orphan')
+
+class SatellitePolygon(db.Model):
+    __tablename__ = 'satellite_polygon'
+    __table_args__ = (
+        db.UniqueConstraint('farm_id', 'provider', name='uq_sat_poly_farm_provider'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='CASCADE'), nullable=False, index=True)
+    provider = db.Column(db.String(20), nullable=False, default='agromonitoring')
+    provider_poly_id = db.Column(db.String(128), nullable=True)
+    area_ha = db.Column(db.Float, nullable=True)
+    geometry_hash = db.Column(db.String(64), nullable=False)
+    sync_status = db.Column(db.String(20), nullable=False, default='pending')
+    last_error = db.Column(db.String(255), nullable=True)
+    latest_scene_id = db.Column(db.String(128), nullable=True)
+    last_synced_at = db.Column(db.DateTime, nullable=True)
+    observations = db.relationship('NdviObservation', backref='polygon', lazy=True, cascade='all, delete-orphan')
+
+class NdviObservation(db.Model):
+    __tablename__ = 'ndvi_observation'
+    __table_args__ = (
+        db.UniqueConstraint('polygon_id', 'scene_date', 'source', name='uq_ndvi_poly_date_src'),
+        db.Index('ix_ndvi_obs_poly_date', 'polygon_id', 'scene_date'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    polygon_id = db.Column(db.Integer, db.ForeignKey('satellite_polygon.id', ondelete='CASCADE'), nullable=False)
+    scene_date = db.Column(db.Date, nullable=False)
+    source = db.Column(db.String(20), nullable=False, default='s2')
+    ndvi_mean = db.Column(db.Float, nullable=False)
+    ndvi_median = db.Column(db.Float, nullable=True)
+    ndvi_min = db.Column(db.Float, nullable=True)
+    ndvi_max = db.Column(db.Float, nullable=True)
+    ndvi_std = db.Column(db.Float, nullable=True)
+    cloud_cover_pct = db.Column(db.Float, nullable=True)
+    valid_pixel_pct = db.Column(db.Float, nullable=True)
+    fetched_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 class ScanHistory(db.Model):
     __table_args__ = (
@@ -281,6 +319,7 @@ def init_db():
                     conn.execute(text("ALTER TABLE farm ADD COLUMN sowing_date DATE"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_field_record_farm_ts ON field_record (farm_id, timestamp)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_scan_history_farm_ts ON scan_history (farm_id, timestamp)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ndvi_obs_poly_date ON ndvi_observation (polygon_id, scene_date)"))
 
 
 @app.cli.command('init-db')
@@ -577,6 +616,65 @@ def get_owned_farm_or_404(farm_id):
     return Farm.query.filter_by(id=farm_id, user_id=current_user.id).first_or_404()
 
 
+def _serialize_satellite_state(poly):
+    if not poly:
+        return {
+            "provider": "agromonitoring",
+            "status": "pending",
+            "area_ha": None,
+            "latest_scene_id": None,
+            "last_synced_at": None,
+            "last_error": None,
+            "cooldown_active": False,
+            "observations": [],
+        }
+    now = datetime.now(timezone.utc)
+    cooldown_active = False
+    last_synced_iso = None
+    if poly.last_synced_at:
+        synced_utc = poly.last_synced_at if poly.last_synced_at.tzinfo else poly.last_synced_at.replace(tzinfo=timezone.utc)
+        last_synced_iso = synced_utc.isoformat()
+        cooldown_active = (now - synced_utc).total_seconds() < satellite_service.SYNC_COOLDOWN_SECONDS
+    obs_rows = (
+        NdviObservation.query.filter_by(polygon_id=poly.id)
+        .order_by(NdviObservation.scene_date.asc())
+        .limit(120)
+        .all()
+    )
+    return {
+        "provider": poly.provider,
+        "status": poly.sync_status,
+        "area_ha": poly.area_ha,
+        "latest_scene_id": poly.latest_scene_id,
+        "last_synced_at": last_synced_iso,
+        "last_error": poly.last_error,
+        "cooldown_active": cooldown_active,
+        "observations": [
+            {
+                "date": o.scene_date.isoformat(),
+                "source": o.source,
+                "mean": o.ndvi_mean,
+                "median": o.ndvi_median,
+                "min": o.ndvi_min,
+                "max": o.ndvi_max,
+                "cloud_cover_pct": o.cloud_cover_pct,
+                "valid_pixel_pct": o.valid_pixel_pct,
+            }
+            for o in obs_rows
+        ],
+    }
+
+
+def _dashboard_ndvi_override(current_farm):
+    """Return (satellite_summary, latest_obs_or_none) from SQLite only."""
+    if not current_farm:
+        return None, None
+    poly = SatellitePolygon.query.filter_by(farm_id=current_farm.id, provider='agromonitoring').first()
+    summary = _serialize_satellite_state(poly)
+    latest_obs = summary["observations"][-1] if summary["observations"] else None
+    return summary, latest_obs
+
+
 @app.route('/dashboard')
 @login_required
 def dashboard():
@@ -662,6 +760,14 @@ def dashboard():
         ai_advice = "Explorer mode displays estimated weather and soil values. Register and select a Wheat farm to run Tri-Modal Fusion AI scans."
 
 
+    satellite_summary, latest_sat_obs = _dashboard_ndvi_override(current_farm)
+    ndvi_source = "Simulated Estimate"
+    ndvi_date = None
+    if latest_sat_obs is not None:
+        ndvi = latest_sat_obs["mean"]
+        ndvi_source = "Sentinel-2 / AgroMonitoring"
+        ndvi_date = latest_sat_obs["date"]
+
     current_moisture = sensors['soil_moisture']
     projected_yield = engine.predict_yield(current_moisture, ndvi)
 
@@ -677,6 +783,9 @@ def dashboard():
     return render_template('dashboard.html', 
                            sensors=sensors, 
                            ndvi=ndvi, 
+                           ndvi_source=ndvi_source,
+                           ndvi_date=ndvi_date,
+                           satellite_summary=satellite_summary,
                            lat=lat, 
                            lon=lon, 
                            current_crop=crop,
@@ -962,6 +1071,157 @@ def fusion_scan(farm_id):
             _safe_unlink(filepath)
         
     return jsonify({"error": "Invalid file"}), 400
+
+@app.route('/api/farm/<int:farm_id>/ndvi')
+@api_login_required
+def get_farm_ndvi(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+    poly = SatellitePolygon.query.filter_by(farm_id=farm.id, provider='agromonitoring').first()
+    return jsonify(_serialize_satellite_state(poly)), 200
+
+
+@app.route('/api/farm/<int:farm_id>/ndvi/sync', methods=['POST'])
+@api_login_required
+def sync_farm_ndvi(farm_id):
+    farm = get_owned_farm_or_404(farm_id)
+    if not AGRO_API_KEY:
+        return jsonify({"error": "AGRO_API_KEY is not configured.", "status": "error"}), 503
+
+    poly = SatellitePolygon.query.filter_by(farm_id=farm.id, provider='agromonitoring').first()
+    if not farm.boundary_coords:
+        return jsonify({
+            "error": "Draw and save a farm boundary polygon before syncing satellite NDVI.",
+            "status": "no_boundary",
+        }), 400
+
+    try:
+        raw_geo = _parse_bounded_json(farm.boundary_coords, _MAX_BOUNDARY_BYTES, 16)
+        feature = satellite_service.extract_polygon_feature(raw_geo)
+        area_ha = round(satellite_service.polygon_area_ha(feature), 3)
+        geo_hash = satellite_service.geometry_hash(feature)
+    except (ValueError, satellite_service.SatelliteError) as e:
+        msg = e.message if isinstance(e, satellite_service.SatelliteError) else str(e)
+        return jsonify({"error": msg, "status": "error"}), 400
+
+    if not poly:
+        poly = SatellitePolygon(
+            farm_id=farm.id,
+            provider='agromonitoring',
+            geometry_hash=geo_hash,
+            area_ha=area_ha,
+            sync_status='pending',
+        )
+        db.session.add(poly)
+
+    if area_ha < satellite_service.MIN_AGRO_AREA_HA:
+        poly.geometry_hash = geo_hash
+        poly.area_ha = area_ha
+        poly.sync_status = 'too_small'
+        poly.last_error = (
+            f"Field area ({area_ha:.2f} ha) is below AgroMonitoring's 1.0 ha minimum. "
+            "Smallholder plots will be supported directly in Satellite V2 (CDSE Sentinel Hub)."
+        )
+        try:
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            print(f"Satellite state save error: {type(e).__name__}")
+            return jsonify({"error": "Failed to save satellite status."}), 500
+        return jsonify(_serialize_satellite_state(poly)), 422
+
+    if area_ha > satellite_service.MAX_AGRO_AREA_HA:
+        return jsonify({
+            "error": f"Field area ({area_ha:.1f} ha) exceeds AgroMonitoring's 3000 ha limit.",
+            "status": "error",
+        }), 422
+
+    geometry_changed = poly.geometry_hash != geo_hash
+    now = datetime.now(timezone.utc)
+    if not geometry_changed and poly.sync_status == 'ready' and poly.last_synced_at:
+        synced_utc = poly.last_synced_at if poly.last_synced_at.tzinfo else poly.last_synced_at.replace(tzinfo=timezone.utc)
+        if (now - synced_utc).total_seconds() < satellite_service.SYNC_COOLDOWN_SECONDS:
+            return jsonify(_serialize_satellite_state(poly)), 200
+
+    try:
+        if not poly.provider_poly_id or geometry_changed:
+            reg = satellite_service.register_polygon(farm.name, feature, AGRO_API_KEY)
+            poly.provider_poly_id = reg["id"]
+            if reg["area_ha"] is not None:
+                poly.area_ha = reg["area_ha"]
+            else:
+                poly.area_ha = area_ha
+            poly.geometry_hash = geo_hash
+            if geometry_changed and poly.id:
+                NdviObservation.query.filter_by(polygon_id=poly.id).delete()
+                poly.latest_scene_id = None
+
+        history_rows = satellite_service.fetch_ndvi_history(poly.provider_poly_id, AGRO_API_KEY, days=90, now_utc=now)
+        latest_scene = satellite_service.fetch_latest_ndvi_scene_id(poly.provider_poly_id, AGRO_API_KEY, days=90, now_utc=now)
+
+        poly.sync_status = 'ready'
+        poly.last_error = None
+        poly.last_synced_at = now
+        if latest_scene:
+            poly.latest_scene_id = latest_scene
+        db.session.flush()
+
+        existing = {
+            (o.scene_date, o.source): o
+            for o in NdviObservation.query.filter_by(polygon_id=poly.id).all()
+        }
+        for row in history_rows:
+            key = (row["scene_date"], row["source"])
+            obs = existing.get(key)
+            if obs is None:
+                obs = NdviObservation(polygon_id=poly.id, scene_date=row["scene_date"], source=row["source"], ndvi_mean=row["ndvi_mean"])
+                db.session.add(obs)
+                existing[key] = obs
+            obs.ndvi_mean = row["ndvi_mean"]
+            obs.ndvi_median = row["ndvi_median"]
+            obs.ndvi_min = row["ndvi_min"]
+            obs.ndvi_max = row["ndvi_max"]
+            obs.ndvi_std = row["ndvi_std"]
+            obs.cloud_cover_pct = row["cloud_cover_pct"]
+            obs.valid_pixel_pct = row["valid_pixel_pct"]
+            obs.fetched_at = now
+
+        db.session.commit()
+    except satellite_service.SatelliteError as e:
+        db.session.rollback()
+        poly_retry = SatellitePolygon.query.filter_by(farm_id=farm.id, provider='agromonitoring').first()
+        if poly_retry:
+            poly_retry.sync_status = 'error'
+            poly_retry.last_error = e.message[:250]
+            try:
+                db.session.commit()
+            except Exception:
+                db.session.rollback()
+        return jsonify({"error": e.message, "status": "error"}), e.status_code
+    except Exception as e:
+        db.session.rollback()
+        print(f"Satellite sync error: {type(e).__name__}")
+        return jsonify({"error": "Failed to sync satellite NDVI.", "status": "error"}), 500
+
+    return jsonify(_serialize_satellite_state(poly)), 200
+
+
+@app.route('/api/farm/<int:farm_id>/ndvi-tile/<image_id>/<int:z>/<int:x>/<int:y>.png')
+@api_login_required
+def proxy_ndvi_tile(farm_id, image_id, z, x, y):
+    farm = get_owned_farm_or_404(farm_id)
+    poly = SatellitePolygon.query.filter_by(farm_id=farm.id, provider='agromonitoring').first()
+    if not poly or not poly.latest_scene_id or not satellite_service.is_valid_scene_id(image_id):
+        abort(404)
+    if not hmac.compare_digest(poly.latest_scene_id.encode('utf-8'), image_id.encode('utf-8')):
+        abort(404)
+    try:
+        tile_bytes, ctype = satellite_service.fetch_ndvi_tile_bytes(image_id, z, x, y, AGRO_API_KEY)
+    except satellite_service.SatelliteError as e:
+        return jsonify({"error": e.message}), e.status_code
+    resp = Response(tile_bytes, mimetype=ctype)
+    resp.headers['Cache-Control'] = 'private, max-age=86400'
+    return resp
+
 
 @app.route('/farm/<int:farm_id>/registry')
 @login_required

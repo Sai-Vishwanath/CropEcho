@@ -16,7 +16,8 @@
     <style>
         .navbar { z-index: 1000 !important; position: sticky; top: 0; }
         .dashboard-main { padding: 2rem 8% 5rem; display: grid; grid-template-columns: 1.4fr 1fr; gap: 2.5rem; }
-        .dash-card { background: var(--white, #ffffff); border-radius: 24px; padding: 2.5rem; box-shadow: var(--shadow-md, 0 4px 20px rgba(0,0,0,0.05)); border: 1px solid rgba(0,0,0,0.03); }
+        .dashboard-main > * { min-width: 0; }
+        .dash-card { background: var(--white, #ffffff); border-radius: 24px; padding: 2.5rem; box-shadow: var(--shadow-md, 0 4px 20px rgba(0,0,0,0.05)); border: 1px solid rgba(0,0,0,0.03); min-width: 0; }
         #map { height: 550px; border-radius: 24px; border: 3px solid var(--light-green); z-index: 1; margin-bottom: 2rem;}
         .leaflet-container { cursor: crosshair !important; }
 
@@ -237,14 +238,47 @@
                 
                 <div id="map"></div>
                 
-                <div style="padding: 1.5rem; background: #f0fdf4; border-radius: 18px; display: flex; align-items: center; gap: 1rem;">
-                    <i class="ph-fill ph-satellite-lite" style="font-size: 2.5rem; color: #2d6a4f;"></i>
-                    <div>
-                        <h2 style="margin:0; color: #1b4332; font-size: 1rem; font-weight: 700;">Vegetation Health (NDVI)</h2>
-                        <p style="margin:0; font-size: 1.5rem; font-weight: 700; color: #2d6a4f;">
-                            {{ ndvi_val }} — {% if ndvi_val >= 0.55 %}Healthy Growth{% else %}Stress Detected{% endif %}
-                        </p>
+                <div style="padding: 1.5rem; background: #f0fdf4; border-radius: 18px; display: flex; flex-direction: column; gap: 0.9rem;">
+                    <div style="display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap;">
+                        <div style="display: flex; align-items: center; gap: 1rem;">
+                            <i class="ph-fill ph-satellite" aria-hidden="true" style="font-size: 2.5rem; color: #2d6a4f;"></i>
+                            <div>
+                                <h2 style="margin:0; color: #1b4332; font-size: 1rem; font-weight: 700;">
+                                    Vegetation Health (NDVI)
+                                    <span id="ndvi-source-badge" style="display:inline-block; margin-left:6px; padding:2px 8px; border-radius:999px; font-size:0.78rem; font-weight:700; background:{% if ndvi_date %}#dcfce7; color:#166534{% else %}#e2e8f0; color:#334155{% endif %};">
+                                        {% if ndvi_date %}Real Sentinel-2 &middot; {{ ndvi_date }}{% else %}{{ ndvi_source | default('Simulated Estimate') }}{% endif %}
+                                    </span>
+                                </h2>
+                                <p id="ndvi-headline" style="margin:0; font-size: 1.5rem; font-weight: 700; color: #2d6a4f;">
+                                    {{ ndvi_val }} — {% if ndvi_val >= 0.55 %}Healthy Growth{% else %}Stress Detected{% endif %}
+                                </p>
+                            </div>
+                        </div>
+                        {% if farm %}
+                        <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+                            <button type="button" id="sync-ndvi-btn" class="btn-jump" style="background:#1b4332; color:white;" onclick="syncSatelliteNdvi()">
+                                Sync Satellite NDVI
+                            </button>
+                            <button type="button" id="toggle-ndvi-layer-btn" class="btn-jump" style="background:#e2e8f0; color:#1e293b; display:{% if satellite_summary and satellite_summary.latest_scene_id %}inline-block{% else %}none{% endif %};" onclick="toggleNdviOverlay()">
+                                Show NDVI Layer
+                            </button>
+                        </div>
+                        {% endif %}
                     </div>
+                    {% if farm %}
+                    <p id="ndvi-sync-status" style="margin:0; font-size:0.82rem; color:#334155; line-height:1.45;">
+                        {% if satellite_summary and satellite_summary.status == 'too_small' %}
+                            {{ satellite_summary.last_error }}
+                        {% elif satellite_summary and satellite_summary.status == 'ready' %}
+                            Synced {{ satellite_summary.observations | length }} Sentinel-2 observation(s){% if satellite_summary.area_ha %} &middot; {{ satellite_summary.area_ha }} ha{% endif %}.{% if satellite_summary.cooldown_active %} (Cached for 12h to protect API quota.){% endif %}
+                        {% elif satellite_summary and satellite_summary.status == 'error' %}
+                            Last sync failed: {{ satellite_summary.last_error or 'Try again later.' }}
+                        {% else %}
+                            Click &ldquo;Sync Satellite NDVI&rdquo; to register this field (&ge; 1 ha) and fetch real Sentinel-2 NDVI history via AgroMonitoring.
+                        {% endif %}
+                    </p>
+                    <canvas id="ndviHistoryChart" style="display:{% if satellite_summary and satellite_summary.observations %}block{% else %}none{% endif %}; max-height:180px;"></canvas>
+                    {% endif %}
                 </div>
 
             </div>
@@ -839,6 +873,119 @@
             })
             .finally(() => {
                 input.value = '';
+            });
+        }
+
+        const initialSatellite = {{ satellite_summary | tojson if satellite_summary else 'null' }};
+        let ndviChart = null;
+        let ndviTileLayer = null;
+        let currentSceneId = (initialSatellite && initialSatellite.latest_scene_id) ? initialSatellite.latest_scene_id : null;
+
+        function renderNdviHistoryChart(observations) {
+            const canvas = document.getElementById('ndviHistoryChart');
+            if (!canvas || !Array.isArray(observations) || observations.length === 0) return;
+            canvas.style.display = 'block';
+            const labels = observations.map(o => String(o.date));
+            const values = observations.map(o => o.mean);
+            if (ndviChart) {
+                ndviChart.data.labels = labels;
+                ndviChart.data.datasets[0].data = values;
+                ndviChart.update();
+                return;
+            }
+            ndviChart = new Chart(canvas.getContext('2d'), {
+                type: 'line',
+                data: {
+                    labels,
+                    datasets: [{
+                        label: 'Sentinel-2 NDVI (mean)',
+                        data: values,
+                        borderColor: '#166534',
+                        backgroundColor: 'rgba(22, 101, 52, 0.12)',
+                        fill: true,
+                        tension: 0.3,
+                        pointRadius: 3,
+                        pointBackgroundColor: '#166534'
+                    }]
+                },
+                options: {
+                    responsive: true,
+                    animation: false,
+                    plugins: { legend: { display: true } },
+                    scales: { y: { min: -0.1, max: 1.0 } }
+                }
+            });
+        }
+
+        if (initialSatellite && Array.isArray(initialSatellite.observations) && initialSatellite.observations.length > 0) {
+            renderNdviHistoryChart(initialSatellite.observations);
+        }
+
+        function toggleNdviOverlay() {
+            const btn = document.getElementById('toggle-ndvi-layer-btn');
+            if (!currentFarmId || !currentSceneId) return;
+            if (ndviTileLayer) {
+                map.removeLayer(ndviTileLayer);
+                ndviTileLayer = null;
+                if (btn) btn.textContent = 'Show NDVI Layer';
+                return;
+            }
+            const tileUrl = `/api/farm/${encodeURIComponent(currentFarmId)}/ndvi-tile/${encodeURIComponent(currentSceneId)}/{z}/{x}/{y}.png`;
+            ndviTileLayer = L.tileLayer(tileUrl, { opacity: 0.72, maxZoom: 18 }).addTo(map);
+            if (btn) btn.textContent = 'Hide NDVI Layer';
+        }
+
+        function syncSatelliteNdvi() {
+            if (!currentFarmId) return;
+            const btn = document.getElementById('sync-ndvi-btn');
+            const statusEl = document.getElementById('ndvi-sync-status');
+            const badgeEl = document.getElementById('ndvi-source-badge');
+            const headlineEl = document.getElementById('ndvi-headline');
+            const tileBtn = document.getElementById('toggle-ndvi-layer-btn');
+            const csrfMeta = document.querySelector('meta[name="csrf-token"]');
+            const csrfToken = csrfMeta ? csrfMeta.getAttribute('content') : '';
+
+            if (btn) { btn.disabled = true; btn.textContent = 'Syncing...'; }
+            if (statusEl) statusEl.textContent = 'Contacting AgroMonitoring satellite API...';
+
+            fetch(`/api/farm/${encodeURIComponent(currentFarmId)}/ndvi/sync`, {
+                method: 'POST',
+                headers: csrfToken ? { 'X-CSRFToken': csrfToken } : {}
+            })
+            .then(async res => {
+                let data = {};
+                try { data = await res.json(); } catch (_) { data = {}; }
+                if (!res.ok) {
+                    if (statusEl) statusEl.textContent = data.last_error || data.error || `Sync failed (HTTP ${res.status}).`;
+                    return;
+                }
+                const obs = Array.isArray(data.observations) ? data.observations : [];
+                if (obs.length > 0) {
+                    const latest = obs[obs.length - 1];
+                    renderNdviHistoryChart(obs);
+                    if (badgeEl) {
+                        badgeEl.textContent = `Real Sentinel-2 \u00b7 ${latest.date}`;
+                        badgeEl.style.background = '#dcfce7';
+                        badgeEl.style.color = '#166534';
+                    }
+                    if (headlineEl && typeof latest.mean === 'number') {
+                        const stateText = latest.mean >= 0.55 ? 'Healthy Growth' : 'Stress Detected';
+                        headlineEl.textContent = `${latest.mean.toFixed(2)} — ${stateText}`;
+                    }
+                }
+                currentSceneId = data.latest_scene_id || null;
+                if (tileBtn) tileBtn.style.display = currentSceneId ? 'inline-block' : 'none';
+                if (statusEl) {
+                    const areaText = data.area_ha ? ` \u00b7 ${data.area_ha} ha` : '';
+                    const cacheNote = data.cooldown_active ? ' (Cached for 12h to protect API quota.)' : '';
+                    statusEl.textContent = `Synced ${obs.length} Sentinel-2 observation(s)${areaText}.${cacheNote}`;
+                }
+            })
+            .catch(() => {
+                if (statusEl) statusEl.textContent = 'Satellite sync failed due to a network error.';
+            })
+            .finally(() => {
+                if (btn) { btn.disabled = false; btn.textContent = 'Sync Satellite NDVI'; }
             });
         }
 

@@ -320,7 +320,12 @@
 
                     <div class="metric-badge" style="background: #e8f5e9; border: 1px solid #2d6a4f;">
                         <small style="display:block; color: #2d6a4f; font-weight:bold;">Est. Yield</small>
-                        <strong style="color: #1b4332;">{{ projected_yield }} t/ha</strong>
+                        <strong style="color: #1b4332;">{{ projected_yield }}{% if projected_yield != 'N/A' %} t/ha{% endif %}</strong>
+                        {% if ml_yield %}
+                        <span style="display:block; font-size:0.7rem; margin-top:4px; color:#166534; font-weight:600;" title="{{ ml_yield.source }}">
+                            ML: {{ ml_yield.yield_t_ha }} t/ha &middot; {{ ml_yield.state_scope }} ({{ ml_yield.season }})
+                        </span>
+                        {% endif %}
                     </div>
 
                     {% set wue_status = sustainability.status %}

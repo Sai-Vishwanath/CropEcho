@@ -26,6 +26,7 @@ Crop API Keys.txt
 *.pth
 *.h5
 *.onnx
+*.joblib
 
 # System & Editor Files
 .DS_Store
@@ -34,3 +35,6 @@ Crop API Keys.txt
 
 # Logs
 *.log
+
+# Raw ML/CV Datasets
+datasets/

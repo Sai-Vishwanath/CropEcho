@@ -94,17 +94,22 @@ class DashboardAccess(unittest.TestCase):
         mp_spec = importlib.util.spec_from_file_location("core.marketplace_service", repo / "core/marketplace_service.py")
         mp_mod = importlib.util.module_from_spec(mp_spec)
         mp_spec.loader.exec_module(mp_mod)
+        ym_mod = ModuleType("core.yield_model")
+        ym_mod.predict_regional_yield = Mock(return_value=None)
+        ym_mod.load_yield_bundle = Mock(return_value=None)
         core_pkg = ModuleType("core")
         core_pkg.__path__ = [str(repo / "core")]
         core_pkg.satellite_service = sat_mod
         core_pkg.sustainability_service = sus_mod
         core_pkg.grain_grading = gg_mod
         core_pkg.marketplace_service = mp_mod
+        core_pkg.yield_model = ym_mod
         modules["core"] = core_pkg
         modules["core.satellite_service"] = sat_mod
         modules["core.sustainability_service"] = sus_mod
         modules["core.grain_grading"] = gg_mod
         modules["core.marketplace_service"] = mp_mod
+        modules["core.yield_model"] = ym_mod
 
         spec = importlib.util.spec_from_file_location("dashboard_fixture", root / "app.py")
         a = importlib.util.module_from_spec(spec)

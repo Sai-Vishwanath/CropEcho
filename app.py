@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from inference.predict_disease import predict_wheat_disease
 from inference.predict_grain import predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
-from core import grain_grading, marketplace_service, satellite_service, sustainability_service
+from core import grain_grading, marketplace_service, satellite_service, sustainability_service, yield_model
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -857,10 +857,12 @@ def dashboard():
         ndvi_date = latest_sat_obs["date"]
 
     current_moisture = sensors['soil_moisture']
-    projected_yield = engine.predict_yield(current_moisture, ndvi)
-
-    # NEW: Run the Sustainability algorithm
-    sustainability = engine.get_sustainability_metrics(projected_yield)
+    engine_yield = engine.predict_yield(current_moisture, ndvi)
+    # Keep Wheat-only heuristic WUE aligned with engine_yield
+    sustainability = engine.get_sustainability_metrics(engine_yield)
+    # Model 5: regional ML yield baseline (DES APY 1997-2023) for Wheat, Paddy & Cotton
+    ml_yield = yield_model.predict_regional_yield(crop, lat, lon)
+    projected_yield = ml_yield["yield_t_ha"] if (engine_yield == "N/A" and ml_yield) else engine_yield
 
     
     # Process sequential graph arrays cleanly
@@ -887,6 +889,7 @@ def dashboard():
                            sowing_date_value=sowing_date_value,
                            sowing_date_is_default=sowing_date_is_default,
                            projected_yield=projected_yield,
+                           ml_yield=ml_yield,
                            sustainability=sustainability,
                            stage_name=stage_name, 
                            stage_num=stage_num)

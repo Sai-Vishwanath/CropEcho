@@ -1,0 +1,152 @@
+{
+  "crop": "cotton",
+  "arch": "resnet50",
+  "device_used": "cuda",
+  "epochs": 10,
+  "batch_size": 16,
+  "class_names": [
+    "alternaria_leaf_spot",
+    "bacterial_blight",
+    "curl_virus",
+    "fusarium_wilt",
+    "healthy",
+    "herbicide_growth_damage",
+    "jassids_leafhopper",
+    "leaf_redding",
+    "leaf_variegation",
+    "verticillium_wilt"
+  ],
+  "split_counts": {
+    "train": 2280,
+    "val": 489,
+    "test": 489
+  },
+  "best_val_macro_f1": 0.9826,
+  "test_accuracy": 0.9857,
+  "test_macro_f1": 0.9852,
+  "per_class_test": {
+    "alternaria_leaf_spot": {
+      "precision": 1.0,
+      "recall": 0.9615,
+      "f1-score": 0.9804,
+      "support": 26.0
+    },
+    "bacterial_blight": {
+      "precision": 1.0,
+      "recall": 0.9403,
+      "f1-score": 0.9692,
+      "support": 67.0
+    },
+    "curl_virus": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 64.0
+    },
+    "fusarium_wilt": {
+      "precision": 0.9592,
+      "recall": 1.0,
+      "f1-score": 0.9792,
+      "support": 47.0
+    },
+    "healthy": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 64.0
+    },
+    "herbicide_growth_damage": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 42.0
+    },
+    "jassids_leafhopper": {
+      "precision": 0.9444,
+      "recall": 1.0,
+      "f1-score": 0.9714,
+      "support": 34.0
+    },
+    "leaf_redding": {
+      "precision": 1.0,
+      "recall": 0.977,
+      "f1-score": 0.9884,
+      "support": 87.0
+    },
+    "leaf_variegation": {
+      "precision": 1.0,
+      "recall": 1.0,
+      "f1-score": 1.0,
+      "support": 18.0
+    },
+    "verticillium_wilt": {
+      "precision": 0.9302,
+      "recall": 1.0,
+      "f1-score": 0.9639,
+      "support": 40.0
+    }
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.6261,
+      "val_acc": 0.7526,
+      "val_macro_f1": 0.768
+    },
+    {
+      "epoch": 2,
+      "train_loss": 0.9583,
+      "val_acc": 0.8037,
+      "val_macro_f1": 0.8242
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.3649,
+      "val_acc": 0.9243,
+      "val_macro_f1": 0.9253
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.1676,
+      "val_acc": 0.9305,
+      "val_macro_f1": 0.9339
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.1061,
+      "val_acc": 0.9571,
+      "val_macro_f1": 0.9593
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.0755,
+      "val_acc": 0.9489,
+      "val_macro_f1": 0.9472
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.049,
+      "val_acc": 0.9693,
+      "val_macro_f1": 0.9697
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.0352,
+      "val_acc": 0.9836,
+      "val_macro_f1": 0.9826
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.0345,
+      "val_acc": 0.9775,
+      "val_macro_f1": 0.9764
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.0319,
+      "val_acc": 0.9796,
+      "val_macro_f1": 0.9807
+    }
+  ],
+  "disclaimer": "Prototype research checkpoint trained on South Asian open datasets; requires Indian field validation before agricultural accuracy claims."
+}

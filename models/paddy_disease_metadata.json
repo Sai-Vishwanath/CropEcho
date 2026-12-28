@@ -1,0 +1,124 @@
+{
+  "crop": "paddy",
+  "arch": "resnet50",
+  "device_used": "cuda",
+  "epochs": 10,
+  "batch_size": 16,
+  "class_names": [
+    "blast",
+    "brown_spot",
+    "healthy",
+    "leaf_smut",
+    "sheath_blight",
+    "tungro"
+  ],
+  "split_counts": {
+    "train": 6741,
+    "val": 1445,
+    "test": 1445
+  },
+  "best_val_macro_f1": 0.879,
+  "test_accuracy": 0.9038,
+  "test_macro_f1": 0.89,
+  "per_class_test": {
+    "blast": {
+      "precision": 0.8543,
+      "recall": 0.8673,
+      "f1-score": 0.8608,
+      "support": 196.0
+    },
+    "brown_spot": {
+      "precision": 0.8801,
+      "recall": 0.8665,
+      "f1-score": 0.8732,
+      "support": 322.0
+    },
+    "healthy": {
+      "precision": 0.9607,
+      "recall": 0.9362,
+      "f1-score": 0.9483,
+      "support": 235.0
+    },
+    "leaf_smut": {
+      "precision": 0.7288,
+      "recall": 0.8037,
+      "f1-score": 0.7644,
+      "support": 107.0
+    },
+    "sheath_blight": {
+      "precision": 0.9646,
+      "recall": 0.9646,
+      "f1-score": 0.9646,
+      "support": 254.0
+    },
+    "tungro": {
+      "precision": 0.9329,
+      "recall": 0.9245,
+      "f1-score": 0.9287,
+      "support": 331.0
+    }
+  },
+  "history": [
+    {
+      "epoch": 1,
+      "train_loss": 1.5208,
+      "val_acc": 0.5882,
+      "val_macro_f1": 0.5404
+    },
+    {
+      "epoch": 2,
+      "train_loss": 1.2765,
+      "val_acc": 0.5917,
+      "val_macro_f1": 0.5818
+    },
+    {
+      "epoch": 3,
+      "train_loss": 0.7048,
+      "val_acc": 0.8325,
+      "val_macro_f1": 0.8096
+    },
+    {
+      "epoch": 4,
+      "train_loss": 0.4656,
+      "val_acc": 0.8471,
+      "val_macro_f1": 0.8267
+    },
+    {
+      "epoch": 5,
+      "train_loss": 0.3462,
+      "val_acc": 0.8678,
+      "val_macro_f1": 0.8528
+    },
+    {
+      "epoch": 6,
+      "train_loss": 0.2802,
+      "val_acc": 0.8706,
+      "val_macro_f1": 0.8566
+    },
+    {
+      "epoch": 7,
+      "train_loss": 0.2165,
+      "val_acc": 0.8824,
+      "val_macro_f1": 0.8641
+    },
+    {
+      "epoch": 8,
+      "train_loss": 0.17,
+      "val_acc": 0.8851,
+      "val_macro_f1": 0.8694
+    },
+    {
+      "epoch": 9,
+      "train_loss": 0.1446,
+      "val_acc": 0.8927,
+      "val_macro_f1": 0.8779
+    },
+    {
+      "epoch": 10,
+      "train_loss": 0.1281,
+      "val_acc": 0.8941,
+      "val_macro_f1": 0.879
+    }
+  ],
+  "disclaimer": "Prototype research checkpoint trained on South Asian open datasets; requires Indian field validation before agricultural accuracy claims."
+}

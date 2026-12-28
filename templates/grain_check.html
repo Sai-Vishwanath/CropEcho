@@ -71,6 +71,17 @@
 
             <form action="/grain-check" method="POST" enctype="multipart/form-data" id="upload-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                {% if user_farms %}
+                <div style="margin-top: 1rem;">
+                    <label for="grain-farm-id" style="display: block; font-size: 0.85rem; font-weight: 700; color: #1e293b; margin-bottom: 0.35rem;">Link to Farm (Optional)</label>
+                    <select id="grain-farm-id" name="farm_id" style="width: 100%; padding: 0.6rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-family: inherit;">
+                        <option value="">— No specific farm —</option>
+                        {% for f in user_farms %}
+                            <option value="{{ f.id }}">{{ f.name }} ({{ f.crop_type }})</option>
+                        {% endfor %}
+                    </select>
+                </div>
+                {% endif %}
                 <div class="upload-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
                     <i class="ph ph-upload-simple" aria-hidden="true" style="font-size: 3.5rem; color: #64748b; margin-bottom: 10px;"></i>
                     <span style="font-weight: bold; color: #1e293b;">Drag & Drop your grain image here</span>
@@ -89,8 +100,13 @@
                          alt="Analyzed Grains" style="max-width: 100%; height: auto; border-radius: 10px; margin-bottom: 1rem; border: 1px solid #bbf7d0;">
                     {% endif %}
                     
-                    <p style="background: #ffffff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 0.9rem 1rem; font-size: 1.15rem; font-weight: bold; color: #14532d; margin: 0; line-height: 1.4;">{{ result }}</p>
-                    <p style="font-size: 0.85rem; color: #334155; margin: 0.75rem 0 0 0;">Prototype model output — not agriculturally validated.</p>
+                    {% if report %}
+                        <span style="display: inline-block; margin-bottom: 0.75rem; padding: 6px 16px; border-radius: 999px; font-weight: 800; font-size: 1rem; {% if report.tone == 'green' %}background:#dcfce7; color:#166534; border:1px solid #86efac;{% elif report.tone == 'amber' %}background:#fef3c7; color:#92400e; border:1px solid #fcd34d;{% elif report.tone == 'red' %}background:#fee2e2; color:#991b1b; border:1px solid #fca5a5;{% else %}background:#e2e8f0; color:#334155; border:1px solid #cbd5e1;{% endif %}">
+                            {{ report.grade }} &middot; {{ report.healthy_pct }}% Healthy
+                        </span>
+                    {% endif %}
+                    <p style="background: #ffffff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 0.9rem 1rem; font-size: 1.05rem; font-weight: bold; color: #14532d; margin: 0; line-height: 1.4;">{{ result }}</p>
+                    <p style="font-size: 0.85rem; color: #334155; margin: 0.75rem 0 0 0;">Prototype grading threshold — verify against official mandi/lab standards.</p>
                     
                     <button onclick="window.location.href='/grain-check'" style="margin-top: 1.5rem; padding: 0.8rem 1.5rem; background: #2e7d32; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: 0.3s;">
                         New Assessment
@@ -111,6 +127,45 @@
         </div>
 
     </main>
+
+    {% if recent_scans %}
+    <section style="max-width: 1200px; width: 100%; box-sizing: border-box; margin: 0 auto 3rem; padding: 0 20px;">
+        <div class="card">
+            <h2 style="color: #1b4332; margin: 0 0 1rem; font-size: 1.2rem;">Recent Grain Assessments</h2>
+            <div style="overflow-x: auto;">
+                <table style="width: 100%; border-collapse: collapse; font-size: 0.9rem;">
+                    <thead>
+                        <tr style="border-bottom: 1px solid #e2e8f0; color: #475569; text-align: left;">
+                            <th style="padding: 0.6rem;">Date</th>
+                            <th style="padding: 0.6rem;">Grade</th>
+                            <th style="padding: 0.6rem;">Healthy %</th>
+                            <th style="padding: 0.6rem;">Counts (H / B / I)</th>
+                            <th style="padding: 0.6rem;">Image</th>
+                            <th style="padding: 0.6rem;">Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        {% for scan in recent_scans %}
+                        <tr style="border-bottom: 1px solid #f1f5f9; color: #1e293b;">
+                            <td style="padding: 0.6rem;">{{ scan.created_at.strftime('%Y-%m-%d %H:%M') }}</td>
+                            <td style="padding: 0.6rem; font-weight: 700;">{{ scan.grade }}</td>
+                            <td style="padding: 0.6rem;">{{ scan.healthy_pct }}%</td>
+                            <td style="padding: 0.6rem;">{{ scan.healthy_count }} / {{ scan.bad_count }} / {{ scan.impurity_count }}</td>
+                            <td style="padding: 0.6rem;"><a href="{{ url_for('serve_uploaded_image', filename=scan.image_filename) }}" style="color: #1b4332; font-weight: 600;">View</a></td>
+                            <td style="padding: 0.6rem;">
+                                <form action="/grain-check/{{ scan.id }}/delete" method="POST" style="margin: 0;">
+                                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                                    <button type="submit" style="background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 6px; padding: 3px 10px; font-weight: 700; cursor: pointer;">Delete</button>
+                                </form>
+                            </td>
+                        </tr>
+                        {% endfor %}
+                    </tbody>
+                </table>
+            </div>
+        </div>
+    </section>
+    {% endif %}
 
     <footer style="text-align: center; padding: 20px; color: #475569; background: transparent; border-top: 1px solid #e2e8f0; margin-top: auto;">
         <p>&copy; 2026 CropEcho Platform. All rights reserved.</p>

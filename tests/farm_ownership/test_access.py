@@ -88,13 +88,18 @@ class DashboardAccess(unittest.TestCase):
         sus_spec = importlib.util.spec_from_file_location("core.sustainability_service", repo / "core/sustainability_service.py")
         sus_mod = importlib.util.module_from_spec(sus_spec)
         sus_spec.loader.exec_module(sus_mod)
+        gg_spec = importlib.util.spec_from_file_location("core.grain_grading", repo / "core/grain_grading.py")
+        gg_mod = importlib.util.module_from_spec(gg_spec)
+        gg_spec.loader.exec_module(gg_mod)
         core_pkg = ModuleType("core")
         core_pkg.__path__ = [str(repo / "core")]
         core_pkg.satellite_service = sat_mod
         core_pkg.sustainability_service = sus_mod
+        core_pkg.grain_grading = gg_mod
         modules["core"] = core_pkg
         modules["core.satellite_service"] = sat_mod
         modules["core.sustainability_service"] = sus_mod
+        modules["core.grain_grading"] = gg_mod
 
         spec = importlib.util.spec_from_file_location("dashboard_fixture", root / "app.py")
         a = importlib.util.module_from_spec(spec)
@@ -1301,6 +1306,42 @@ class DashboardAccess(unittest.TestCase):
             with a.app.app_context():
                 a.IrrigationLog.query.delete()
                 a.HarvestRecord.query.delete()
+                a.db.session.commit()
+
+    def test_grain_scan_history_and_isolation(self):
+        a = self.app_module
+        orchard_id = self.ids["Orchard"]
+        meadow_id = self.ids["Meadow"]
+        tok = self.csrf_token(self.alice)
+
+        # Foreign farm link rejected (404)
+        self.assertEqual(self.alice.post("/grain-check", data={"csrf_token": tok, "farm_id": str(meadow_id), "file": (io.BytesIO(VALID_PNG), "g.png")}).status_code, 404)
+
+        try:
+            res = self.alice.post("/grain-check", data={"csrf_token": tok, "farm_id": str(orchard_id), "file": (io.BytesIO(VALID_PNG), "g.png")})
+            self.assertEqual(res.status_code, 200)
+            self.assertIn("Grade A", res.text)
+            self.assertIn("Recent Grain Assessments", res.text)
+
+            with a.app.app_context():
+                scan = a.GrainScan.query.order_by(a.GrainScan.id.desc()).first()
+                self.assertEqual(scan.grade, "Grade A")
+                self.assertEqual(scan.farm_id, orchard_id)
+                scan_id = scan.id
+
+            # Bob cannot see or delete Alice's grain scan
+            bob_page = self.bob.get("/grain-check")
+            self.assertNotIn(f"/grain-check/{scan_id}/delete", bob_page.text)
+            bob_tok = self.csrf_token(self.bob)
+            self.assertEqual(self.bob.post(f"/grain-check/{scan_id}/delete", data={"csrf_token": bob_tok}).status_code, 404)
+
+            # Owner delete succeeds
+            self.assertEqual(self.alice.post(f"/grain-check/{scan_id}/delete", data={"csrf_token": tok}).status_code, 302)
+            with a.app.app_context():
+                self.assertIsNone(a.db.session.get(a.GrainScan, scan_id))
+        finally:
+            with a.app.app_context():
+                a.GrainScan.query.delete()
                 a.db.session.commit()
 
 

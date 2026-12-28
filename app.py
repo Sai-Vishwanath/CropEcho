@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from inference.predict_disease import predict_wheat_disease
 from inference.predict_grain import predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
-from core import satellite_service, sustainability_service
+from core import grain_grading, satellite_service, sustainability_service
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -338,6 +338,24 @@ class FieldRecord(db.Model):
     farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='CASCADE'), nullable=False)
 
 
+class GrainScan(db.Model):
+    __tablename__ = 'grain_scan'
+    __table_args__ = (
+        db.Index('ix_grain_scan_user_ts', 'user_id', 'created_at'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    user_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
+    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='SET NULL'), nullable=True)
+    image_filename = db.Column(db.String(64), nullable=False)
+    healthy_count = db.Column(db.Integer, nullable=False, default=0)
+    bad_count = db.Column(db.Integer, nullable=False, default=0)
+    impurity_count = db.Column(db.Integer, nullable=False, default=0)
+    total_count = db.Column(db.Integer, nullable=False, default=0)
+    healthy_pct = db.Column(db.Float, nullable=False, default=0.0)
+    grade = db.Column(db.String(20), nullable=False, default='Ungraded')
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 def init_db():
     with app.app_context():
         db.create_all()
@@ -352,6 +370,7 @@ def init_db():
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_ndvi_obs_poly_date ON ndvi_observation (polygon_id, scene_date)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_irrigation_farm_date ON irrigation_log (farm_id, irrigation_date)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_harvest_farm_date ON harvest_record (farm_id, harvest_date)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_grain_scan_user_ts ON grain_scan (user_id, created_at)"))
 
 
 @app.cli.command('init-db')
@@ -870,30 +889,77 @@ def disease_check():
 @app.route('/grain-check', methods=['GET', 'POST'])
 @login_required
 def grain_check():
+    recent_scans = (
+        GrainScan.query.filter_by(user_id=current_user.id)
+        .order_by(GrainScan.created_at.desc(), GrainScan.id.desc())
+        .limit(20)
+        .all()
+    )
+    user_farms = current_user.farms
+
     if request.method == 'POST':
+        selected_farm_id = None
+        raw_farm_id = (request.form.get('farm_id') or '').strip()
+        if raw_farm_id:
+            if not re.fullmatch(r'[0-9]{1,19}', raw_farm_id):
+                return render_template('grain_check.html', result=None, error="Invalid farm selection.", user_farms=user_farms, recent_scans=recent_scans), 400
+            farm_obj = get_owned_farm_or_404(int(raw_farm_id))
+            selected_farm_id = farm_obj.id
+
         file = request.files.get('file')
         if not file or file.filename == '':
-            return render_template('grain_check.html', result=None, error="Please select an image file."), 400
+            return render_template('grain_check.html', result=None, error="Please select an image file.", user_farms=user_farms, recent_scans=recent_scans), 400
         try:
             filepath, _stored_name = _save_validated_image(file, current_user.id)
         except ValueError as e:
-            return render_template('grain_check.html', result=None, error=str(e)), 400
+            return render_template('grain_check.html', result=None, error=str(e), user_farms=user_farms, recent_scans=recent_scans), 400
 
         annotated_name = f"{uuid.uuid4().hex}.jpg"
         annotated_path = os.path.join(_user_upload_dir(current_user.id), annotated_name)
 
         try:
             detections = predict_wheat_quality(filepath, output_path=annotated_path)
+            report = grain_grading.grade_grain_detections(detections)
 
-            healthy_count = sum(1 for d in detections if d['name'] == 'healthy seed')
-            bad_count = sum(1 for d in detections if d['name'] == 'bad seed')
-            impurity_count = sum(1 for d in detections if d['name'] == 'impurity')
+            try:
+                saved = GrainScan(
+                    user_id=current_user.id,
+                    farm_id=selected_farm_id,
+                    image_filename=annotated_name,
+                    healthy_count=report["healthy_count"],
+                    bad_count=report["bad_count"],
+                    impurity_count=report["impurity_count"],
+                    total_count=report["total_count"],
+                    healthy_pct=report["healthy_pct"],
+                    grade=report["grade"],
+                )
+                db.session.add(saved)
+                db.session.commit()
+            except Exception as db_err:
+                db.session.rollback()
+                print(f"Grain scan DB error: {type(db_err).__name__}")
+                _safe_unlink(annotated_path)
+                return render_template(
+                    'grain_check.html',
+                    result=None,
+                    error="Failed to save grain assessment.",
+                    user_farms=user_farms,
+                    recent_scans=recent_scans,
+                ), 500
 
-            result_text = f"Analysis Complete: {healthy_count} Healthy, {bad_count} Bad, {impurity_count} Impurities."
+            recent_scans = (
+                GrainScan.query.filter_by(user_id=current_user.id)
+                .order_by(GrainScan.created_at.desc(), GrainScan.id.desc())
+                .limit(20)
+                .all()
+            )
             return render_template(
                 'grain_check.html',
-                result=result_text,
+                result=report["summary"],
+                report=report,
                 image_url=url_for('serve_uploaded_image', filename=annotated_name),
+                user_farms=user_farms,
+                recent_scans=recent_scans,
             )
         except Exception as e:
             print(f"Grain vision error: {type(e).__name__}")
@@ -902,11 +968,32 @@ def grain_check():
                 'grain_check.html',
                 result=None,
                 error="Vision model failed to process the image. Please try again.",
+                user_farms=user_farms,
+                recent_scans=recent_scans,
             ), 502
         finally:
             _safe_unlink(filepath)
 
-    return render_template('grain_check.html', result=None)
+    return render_template('grain_check.html', result=None, user_farms=user_farms, recent_scans=recent_scans)
+
+
+@app.route('/grain-check/<int:scan_id>/delete', methods=['POST'])
+@login_required
+def delete_grain_scan(scan_id):
+    if not 1 <= scan_id <= 2**63 - 1:
+        abort(404)
+    scan = GrainScan.query.filter_by(id=scan_id, user_id=current_user.id).first_or_404()
+    img_name = scan.image_filename
+    try:
+        db.session.delete(scan)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Grain scan delete error: {type(e).__name__}")
+        return "Failed to delete grain scan.", 500
+    if _STORED_IMAGE_RE.fullmatch(img_name or ""):
+        _safe_unlink(os.path.join(_user_upload_dir(current_user.id), img_name))
+    return redirect(url_for('grain_check'))
 
 
 def sensor_token_required(view):

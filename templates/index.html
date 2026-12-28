@@ -28,18 +28,27 @@
         }
 
         .navbar { 
-            display: flex; justify-content: space-between; align-items: center; 
-            padding: 1.2rem 5%; background: rgba(15, 23, 42, 0.6); backdrop-filter: blur(8px); 
+            display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+            gap: 0.65rem 1.25rem;
+            padding: 1rem 4%; background: rgba(15, 23, 42, 0.68); backdrop-filter: blur(8px); 
             position: absolute; top: 0; left: 0; right: 0; z-index: 1000; 
             border-bottom: 1px solid rgba(255,255,255,0.15);
         }
-        .nav-brand { font-size: 1.6rem; font-weight: 800; color: #ffffff; text-decoration: none; display: flex; align-items: center; gap: 8px; letter-spacing: -0.5px;}
-        .nav-links { display: flex; gap: 1.8rem; align-items: center; }
-        .nav-links a { text-decoration: none; color: #f8fafc; font-weight: 600; transition: 0.2s; font-size: 0.95rem; }
+        .nav-brand { font-size: 1.55rem; font-weight: 800; color: #ffffff; text-decoration: none; display: inline-flex; align-items: center; gap: 8px; letter-spacing: -0.5px; white-space: nowrap; flex-shrink: 0; }
+        .nav-links { display: flex; flex-wrap: wrap; gap: 0.55rem 1.2rem; align-items: center; }
+        .nav-links a { text-decoration: none; color: #f8fafc; font-weight: 600; transition: 0.2s; font-size: 0.92rem; display: inline-flex; align-items: center; gap: 0.38rem; white-space: nowrap; }
         .nav-links a:hover { color: #4ade80; }
-        .btn-nav-primary { background: var(--primary); color: white !important; padding: 0.6rem 1.4rem; border-radius: 8px; font-weight: 700; transition: 0.3s;}
+        .nav-icon { width: 16px; height: 16px; flex-shrink: 0; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; fill: none; }
+        .btn-nav-primary { background: var(--primary); color: white !important; padding: 0.5rem 1.15rem; border-radius: 8px; font-weight: 700; transition: 0.3s; }
         .btn-nav-primary:hover { background: var(--primary-dark); }
-        .auth-divider { width: 1px; height: 24px; background: rgba(255,255,255,0.3); margin: 0 10px; }
+        .auth-divider { width: 1px; height: 20px; background: rgba(255,255,255,0.3); margin: 0 2px; }
+        @media (max-width: 960px) {
+            .navbar { padding: 0.85rem 4%; gap: 0.5rem 0.9rem; }
+            .nav-links { gap: 0.45rem 0.85rem; }
+            .nav-links a { font-size: 0.86rem; }
+            .auth-divider { display: none; }
+            .hero-section { padding-top: 120px; }
+        }
 
         .hero-section {
             /* Removed the ugly blue slate filter, restored original crisp dark overlay */
@@ -170,10 +179,22 @@
             <i class="ph-fill ph-leaf" style="color: #4ade80;"></i> CropEcho
         </a>
         <div class="nav-links">
-            <a href="/">Home</a>
-            <a href="/disease-check">Disease Check</a>
-            <a href="/grain-check">Grain Quality</a>
-            <a href="/marketplace">Marketplace</a>
+            <a href="/">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>
+                Home
+            </a>
+            <a href="/disease-check">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3"/><path d="M16 4h3a1 1 0 0 1 1 1v3"/><path d="M20 16v3a1 1 0 0 1-1 1h-3"/><path d="M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M16.5 7.5c-4.5 0-8 2.8-8.5 7.5 4.7-.5 7.5-3.5 8.5-7.5z"/><path d="M8 15l4-4"/></svg>
+                Disease Check
+            </a>
+            <a href="/grain-check">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V6"/><path d="M12 10c-2.5 0-4.5-1.5-4.5-3.5 2.5 0 4.5 1.5 4.5 3.5z"/><path d="M12 10c2.5 0 4.5-1.5 4.5-3.5-2.5 0-4.5 1.5-4.5 3.5z"/><path d="M12 15c-2.5 0-4.5-1.5-4.5-3.5 2.5 0 4.5 1.5 4.5 3.5z"/><path d="M12 15c2.5 0 4.5-1.5 4.5-3.5-2.5 0-4.5 1.5-4.5 3.5z"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg>
+                Grain Quality
+            </a>
+            <a href="/marketplace">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 4h2.5l2.2 10.5a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.1L21 7.5H6"/></svg>
+                Marketplace
+            </a>
             
             <div class="auth-divider"></div>
 

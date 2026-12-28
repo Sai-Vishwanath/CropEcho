@@ -9,14 +9,6 @@
     <style>
         body { background: #f8fafc; font-family: 'Segoe UI', sans-serif; margin: 0; }
         
-        /* Unified Navbar */
-        .navbar { display: flex; justify-content: space-between; align-items: center; padding: 1rem 5%; background: white; box-shadow: 0 4px 10px rgba(0,0,0,0.05); position: sticky; top: 0; z-index: 1000;}
-        .nav-links { display: flex; gap: 1.5rem; align-items: center; }
-        .nav-links a { text-decoration: none; color: #475569; font-weight: 600; transition: 0.2s; font-size: 0.95rem; }
-        .nav-links a:hover { color: #2e7d32; }
-        .btn-nav-primary { background: #2e7d32; color: white !important; padding: 0.5rem 1.2rem; border-radius: 8px; font-weight: bold; }
-        .auth-divider { width: 1px; height: 20px; background: #e2e8f0; margin: 0 10px; }
-        
         /* Two-Column Layout */
         .main-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; max-width: 1200px; margin: 3rem auto; padding: 0 20px; min-height: 60vh;}
         .card { background: white; padding: 2.5rem; border-radius: 24px; box-shadow: 0 4px 20px rgba(0,0,0,0.03); border: 1px solid rgba(0,0,0,0.05); }
@@ -33,23 +25,30 @@
 <body>
     
     <nav class="navbar">
-        <a href="/" style="font-size: 1.5rem; font-weight: bold; color: #2e7d32; text-decoration: none; display: flex; align-items: center; gap: 8px;">
-            <i class="ph-fill ph-leaf"></i> CropEcho
-        </a>
+        <a href="/" class="brand"><i class="ph-fill ph-leaf" aria-hidden="true"></i> CropEcho</a>
         <div class="nav-links">
-            <a href="/">Home</a>
-            <a href="/disease-check" style="color: #2e7d32;">Disease Check</a>
-            <a href="/grain-check">Grain Quality</a>
+            <a href="/">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>
+                Home
+            </a>
+            <a href="/disease-check" class="active">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3"/><path d="M16 4h3a1 1 0 0 1 1 1v3"/><path d="M20 16v3a1 1 0 0 1-1 1h-3"/><path d="M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M16.5 7.5c-4.5 0-8 2.8-8.5 7.5 4.7-.5 7.5-3.5 8.5-7.5z"/><path d="M8 15l4-4"/></svg>
+                Disease Check
+            </a>
+            <a href="/grain-check">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V6"/><path d="M12 10c-2.5 0-4.5-1.5-4.5-3.5 2.5 0 4.5 1.5 4.5 3.5z"/><path d="M12 10c2.5 0 4.5-1.5 4.5-3.5-2.5 0-4.5 1.5-4.5 3.5z"/><path d="M12 15c-2.5 0-4.5-1.5-4.5-3.5 2.5 0 4.5 1.5 4.5 3.5z"/><path d="M12 15c2.5 0 4.5-1.5 4.5-3.5-2.5 0-4.5 1.5-4.5 3.5z"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg>
+                Grain Quality
+            </a>
+            <a href="/marketplace">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 4h2.5l2.2 10.5a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.1L21 7.5H6"/></svg>
+                Marketplace
+            </a>
             
             <div class="auth-divider"></div>
 
             {% if current_user.is_authenticated %}
-                <span style="color: #475569;"><b>{{ current_user.username }}</b></span>
+                <span class="nav-user">{{ current_user.username }}</span>
                 <a href="/dashboard" class="btn-nav-primary">Dashboard</a>
-                <form action="/logout" method="POST" style="display: inline; margin: 0;">
-                    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                    <button type="submit" style="background: none; border: none; color: #b91c1c; font-weight: 600; font-size: 0.95rem; font-family: inherit; cursor: pointer; padding: 0;">Logout</button>
-                </form>
             {% else %}
                 <a href="/login">Sign In</a>
                 <a href="/register" class="btn-nav-primary">Create Account</a>

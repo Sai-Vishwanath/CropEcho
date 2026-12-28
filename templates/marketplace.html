@@ -32,12 +32,33 @@
     <nav class="navbar">
         <a href="/" class="brand"><i class="ph-fill ph-leaf" aria-hidden="true"></i> CropEcho</a>
         <div class="nav-links">
-            <a href="/">Home</a>
+            <a href="/">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5L12 3l9 7.5"/><path d="M5 9.5V20a1 1 0 0 0 1 1h4.5v-6h3v6H18a1 1 0 0 0 1-1V9.5"/></svg>
+                Home
+            </a>
+            <a href="/disease-check">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8V5a1 1 0 0 1 1-1h3"/><path d="M16 4h3a1 1 0 0 1 1 1v3"/><path d="M20 16v3a1 1 0 0 1-1 1h-3"/><path d="M8 20H5a1 1 0 0 1-1-1v-3"/><path d="M16.5 7.5c-4.5 0-8 2.8-8.5 7.5 4.7-.5 7.5-3.5 8.5-7.5z"/><path d="M8 15l4-4"/></svg>
+                Disease Check
+            </a>
+            <a href="/grain-check">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 21V6"/><path d="M12 10c-2.5 0-4.5-1.5-4.5-3.5 2.5 0 4.5 1.5 4.5 3.5z"/><path d="M12 10c2.5 0 4.5-1.5 4.5-3.5-2.5 0-4.5 1.5-4.5 3.5z"/><path d="M12 15c-2.5 0-4.5-1.5-4.5-3.5 2.5 0 4.5 1.5 4.5 3.5z"/><path d="M12 15c2.5 0 4.5-1.5 4.5-3.5-2.5 0-4.5 1.5-4.5 3.5z"/><circle cx="12" cy="4" r="1.2" fill="currentColor" stroke="none"/></svg>
+                Grain Quality
+            </a>
+            <a href="/marketplace" class="active">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 4h2.5l2.2 10.5a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.1L21 7.5H6"/></svg>
+                Marketplace
+            </a>
             {% if current_user.is_authenticated %}
-                <a href="/dashboard">Dashboard</a>
-                <a href="/marketplace/my">My Listings</a>
+                <a href="/marketplace/my">
+                    <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 8h12l1 12H5L6 8z"/><path d="M9 8V6a3 3 0 0 1 6 0v2"/></svg>
+                    My Listings
+                </a>
+                <a href="/dashboard" class="btn-nav-primary">
+                    <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>
+                    Dashboard
+                </a>
             {% else %}
-                <a href="/login">Sign In</a>
+                <a href="/login" class="btn-nav-primary">Sign In</a>
             {% endif %}
         </div>
     </nav>

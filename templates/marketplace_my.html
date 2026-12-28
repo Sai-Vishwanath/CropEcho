@@ -18,15 +18,25 @@
         .inq-box { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; padding: 0.85rem 1rem; margin-top: 0.75rem; }
         table.data-table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
         table.data-table th, table.data-table td { text-align: left; padding: 0.6rem 0.5rem; border-bottom: 1px solid #e2e8f0; color: #1e293b; }
+        table.data-table td.date-cell { white-space: nowrap; }
     </style>
 </head>
 <body style="background-color: #f8fafc;">
     <nav class="navbar">
         <a href="/" class="brand"><i class="ph-fill ph-leaf" aria-hidden="true"></i> CropEcho</a>
         <div class="nav-links">
-            <a href="/marketplace">Browse Marketplace</a>
-            <a href="/marketplace/new">+ New Listing</a>
-            <a href="/dashboard">Dashboard</a>
+            <a href="/marketplace">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="9" cy="20" r="1.5"/><circle cx="18" cy="20" r="1.5"/><path d="M2.5 4h2.5l2.2 10.5a1.5 1.5 0 0 0 1.5 1.2h8.8a1.5 1.5 0 0 0 1.45-1.1L21 7.5H6"/></svg>
+                Browse Marketplace
+            </a>
+            <a href="/marketplace/new">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/></svg>
+                New Listing
+            </a>
+            <a href="/dashboard" class="btn-nav-primary">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></svg>
+                Dashboard
+            </a>
         </div>
     </nav>
 
@@ -88,7 +98,7 @@
                         <tbody>
                             {% for row in sent_inquiries %}
                             <tr>
-                                <td>{{ row.created_at.strftime('%Y-%m-%d') }}</td>
+                                <td class="date-cell">{{ row.created_at.strftime('%Y-%m-%d') }}</td>
                                 <td>{{ row.listing_title }}</td>
                                 <td>{{ row.message }}</td>
                                 <td>{{ row.contact_info }}</td>

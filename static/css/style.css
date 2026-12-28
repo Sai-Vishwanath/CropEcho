@@ -39,42 +39,71 @@ body {
   flex-direction: column;
 }
 
-/* Navbar */
+/* Navbar — unified CropEcho forest-emerald bar across inner pages */
 .navbar {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding: 1.5rem 8%;
-  background: rgba(255, 255, 255, 0.85);
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  padding: 0.95rem 5%;
+  background: linear-gradient(135deg, #102a1f 0%, #1b4332 60%, #204e3a 100%);
   backdrop-filter: blur(12px);
   position: sticky;
   top: 0;
-  z-index: 100;
-  border-bottom: 1px solid rgba(0,0,0,0.03);
+  z-index: 1000;
+  border-bottom: 1px solid rgba(74, 222, 128, 0.22);
+  box-shadow: 0 4px 18px rgba(10, 30, 20, 0.16);
 }
 
-.brand {
-  font-size: 1.6rem;
+.brand,
+.nav-brand {
+  font-size: 1.55rem;
   font-weight: 700;
-  color: var(--dark-green);
+  color: #ffffff;
   text-decoration: none;
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.45rem;
+  white-space: nowrap;
+  flex-shrink: 0;
+  letter-spacing: -0.02em;
+}
+
+.brand i,
+.nav-brand i {
+  color: #4ade80;
 }
 
 .nav-links {
   display: flex;
-  gap: 2.5rem;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem 1.25rem;
 }
 
 .nav-links a {
   text-decoration: none;
-  color: var(--text-muted);
+  color: #f1f5f9;
   font-weight: 600;
-  font-size: 0.95rem;
+  font-size: 0.92rem;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.38rem;
+  white-space: nowrap;
   transition: var(--transition);
   position: relative;
+}
+
+.nav-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
 }
 
 .nav-links a::after {
@@ -84,18 +113,50 @@ body {
   height: 2px;
   bottom: -4px;
   left: 0;
-  background-color: var(--primary-green);
+  background-color: #4ade80;
   transition: var(--transition);
 }
 
 .nav-links a:hover,
 .nav-links a.active {
-  color: var(--dark-green);
+  color: #4ade80;
 }
 
 .nav-links a:hover::after,
 .nav-links a.active::after {
   width: 100%;
+}
+
+.nav-links a.btn-nav-primary {
+  background: #2e7d32;
+  color: #ffffff !important;
+  padding: 0.48rem 1.1rem;
+  border-radius: 8px;
+  font-weight: 700;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.nav-links a.btn-nav-primary::after {
+  display: none;
+}
+
+.nav-links a.btn-nav-primary:hover {
+  background: #1b5e20;
+  color: #ffffff !important;
+}
+
+.auth-divider {
+  width: 1px;
+  height: 20px;
+  background: rgba(255, 255, 255, 0.25);
+  margin: 0 2px;
+}
+
+.nav-user {
+  color: #dcfce7;
+  font-weight: 700;
+  font-size: 0.9rem;
+  white-space: nowrap;
 }
 
 /* Hero Section */

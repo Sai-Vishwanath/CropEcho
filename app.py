@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from inference.predict_disease import predict_wheat_disease
 from inference.predict_grain import predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
-from core import grain_grading, satellite_service, sustainability_service
+from core import grain_grading, marketplace_service, satellite_service, sustainability_service
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import LoginManager, UserMixin, login_user, login_required, logout_user, current_user
 from werkzeug.security import generate_password_hash, check_password_hash
@@ -356,6 +356,41 @@ class GrainScan(db.Model):
     created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
 
 
+class MarketListing(db.Model):
+    __tablename__ = 'market_listing'
+    __table_args__ = (
+        db.Index('ix_market_listing_type_status', 'listing_type', 'status', 'created_at'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    seller_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
+    farm_id = db.Column(db.Integer, db.ForeignKey('farm.id', ondelete='SET NULL'), nullable=True)
+    grain_scan_id = db.Column(db.Integer, db.ForeignKey('grain_scan.id', ondelete='SET NULL'), nullable=True)
+    listing_type = db.Column(db.String(20), nullable=False)
+    category = db.Column(db.String(40), nullable=False)
+    title = db.Column(db.String(100), nullable=False)
+    description = db.Column(db.Text, nullable=True)
+    price_inr = db.Column(db.Float, nullable=False)
+    unit = db.Column(db.String(20), nullable=False)
+    quantity = db.Column(db.Float, nullable=False)
+    location = db.Column(db.String(100), nullable=False)
+    status = db.Column(db.String(16), nullable=False, default='active')
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    inquiries = db.relationship('MarketInquiry', backref='listing', lazy=True, cascade='all, delete-orphan')
+
+
+class MarketInquiry(db.Model):
+    __tablename__ = 'market_inquiry'
+    __table_args__ = (
+        db.Index('ix_market_inquiry_listing_ts', 'listing_id', 'created_at'),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    listing_id = db.Column(db.Integer, db.ForeignKey('market_listing.id', ondelete='CASCADE'), nullable=False)
+    buyer_id = db.Column(db.Integer, db.ForeignKey('user.id', ondelete='CASCADE'), nullable=False)
+    message = db.Column(db.String(500), nullable=False)
+    contact_info = db.Column(db.String(120), nullable=False)
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+
 def init_db():
     with app.app_context():
         db.create_all()
@@ -371,6 +406,8 @@ def init_db():
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_irrigation_farm_date ON irrigation_log (farm_id, irrigation_date)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_harvest_farm_date ON harvest_record (farm_id, harvest_date)"))
                 conn.execute(text("CREATE INDEX IF NOT EXISTS ix_grain_scan_user_ts ON grain_scan (user_id, created_at)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_market_listing_type_status ON market_listing (listing_type, status, created_at)"))
+                conn.execute(text("CREATE INDEX IF NOT EXISTS ix_market_inquiry_listing_ts ON market_inquiry (listing_id, created_at)"))
 
 
 @app.cli.command('init-db')
@@ -1562,6 +1599,272 @@ def risk_registry(farm_id):
         .all()
     )
     return render_template('risk_registry.html', farm=farm, scans=scans)
+
+
+# --- DIRECT FARMER MARKETPLACE MVP ---
+_MARKET_NOTICES = {
+    "inquiry_sent": "Your inquiry was sent privately to the seller.",
+}
+
+
+@app.route('/marketplace')
+def marketplace_index():
+    raw_type = (request.args.get('type') or '').strip()
+    active_type = raw_type if raw_type in marketplace_service.ALLOWED_LISTING_TYPES else ''
+    raw_cat = (request.args.get('category') or '').strip()
+    active_category = raw_cat if raw_cat in marketplace_service.ALLOWED_CATEGORIES else ''
+
+    query = MarketListing.query.filter_by(status='active')
+    if active_type:
+        query = query.filter_by(listing_type=active_type)
+    if active_category:
+        query = query.filter_by(category=active_category)
+    rows = query.order_by(MarketListing.created_at.desc(), MarketListing.id.desc()).limit(100).all()
+
+    seller_ids = {r.seller_id for r in rows}
+    sellers = {
+        u.id: u.username
+        for u in (User.query.filter(User.id.in_(seller_ids)).all() if seller_ids else [])
+    }
+    scan_ids = {r.grain_scan_id for r in rows if r.grain_scan_id is not None}
+    scans = {
+        gs.id: gs
+        for gs in (GrainScan.query.filter(GrainScan.id.in_(scan_ids)).all() if scan_ids else [])
+    }
+
+    listings = []
+    for r in rows:
+        gs = scans.get(r.grain_scan_id) if r.grain_scan_id is not None else None
+        listings.append({
+            "id": r.id,
+            "seller_id": r.seller_id,
+            "seller_name": sellers.get(r.seller_id, "Farmer"),
+            "listing_type": r.listing_type,
+            "category": r.category,
+            "title": r.title,
+            "description": r.description,
+            "price_inr": r.price_inr,
+            "unit": r.unit,
+            "quantity": r.quantity,
+            "location": r.location,
+            "created_at": r.created_at,
+            "grain_grade": gs.grade if gs else None,
+            "grain_healthy_pct": gs.healthy_pct if gs else None,
+        })
+
+    notice_key = (request.args.get('notice') or '').strip()
+    notice = _MARKET_NOTICES.get(notice_key)
+    return render_template(
+        'marketplace.html',
+        listings=listings,
+        categories=sorted(marketplace_service.ALLOWED_CATEGORIES),
+        active_type=active_type,
+        active_category=active_category,
+        notice=notice,
+    )
+
+
+@app.route('/marketplace/my')
+@login_required
+def marketplace_my():
+    my_listings = (
+        MarketListing.query.filter_by(seller_id=current_user.id)
+        .order_by(MarketListing.created_at.desc(), MarketListing.id.desc())
+        .limit(100)
+        .all()
+    )
+    my_ids = [item.id for item in my_listings]
+    incoming_by_listing = {}
+    if my_ids:
+        incoming = (
+            MarketInquiry.query.filter(MarketInquiry.listing_id.in_(my_ids))
+            .order_by(MarketInquiry.created_at.desc(), MarketInquiry.id.desc())
+            .all()
+        )
+        for inq in incoming:
+            incoming_by_listing.setdefault(inq.listing_id, []).append(inq)
+
+    sent_rows = (
+        MarketInquiry.query.filter_by(buyer_id=current_user.id)
+        .order_by(MarketInquiry.created_at.desc(), MarketInquiry.id.desc())
+        .limit(100)
+        .all()
+    )
+    sent_listing_ids = {s.listing_id for s in sent_rows}
+    listing_titles = {
+        ml.id: ml.title
+        for ml in (MarketListing.query.filter(MarketListing.id.in_(sent_listing_ids)).all() if sent_listing_ids else [])
+    }
+    sent_inquiries = [
+        {
+            "created_at": s.created_at,
+            "listing_title": listing_titles.get(s.listing_id, "Removed Listing"),
+            "message": s.message,
+            "contact_info": s.contact_info,
+        }
+        for s in sent_rows
+    ]
+    return render_template(
+        'marketplace_my.html',
+        my_listings=my_listings,
+        incoming_by_listing=incoming_by_listing,
+        sent_inquiries=sent_inquiries,
+    )
+
+
+@app.route('/marketplace/new', methods=['GET', 'POST'])
+@login_required
+def marketplace_new():
+    user_farms = Farm.query.filter_by(user_id=current_user.id).order_by(Farm.name.asc()).all()
+    user_grain_scans = (
+        GrainScan.query.filter_by(user_id=current_user.id)
+        .order_by(GrainScan.created_at.desc(), GrainScan.id.desc())
+        .limit(20)
+        .all()
+    )
+    categories = sorted(marketplace_service.ALLOWED_CATEGORIES)
+    units = sorted(marketplace_service.ALLOWED_UNITS)
+
+    if request.method == 'POST':
+        cleaned, err = marketplace_service.validate_listing_form(request.form)
+        if err:
+            return render_template(
+                'marketplace_new.html',
+                categories=categories,
+                units=units,
+                user_farms=user_farms,
+                user_grain_scans=user_grain_scans,
+                error=err,
+            ), 400
+
+        selected_farm_id = None
+        raw_farm_id = (request.form.get('farm_id') or '').strip()
+        if raw_farm_id:
+            if not re.fullmatch(r'[0-9]{1,19}', raw_farm_id):
+                return render_template(
+                    'marketplace_new.html',
+                    categories=categories,
+                    units=units,
+                    user_farms=user_farms,
+                    user_grain_scans=user_grain_scans,
+                    error="Invalid farm selection.",
+                ), 400
+            selected_farm_id = get_owned_farm_or_404(int(raw_farm_id)).id
+
+        selected_grain_id = None
+        raw_grain_id = (request.form.get('grain_scan_id') or '').strip()
+        if raw_grain_id:
+            if not re.fullmatch(r'[0-9]{1,19}', raw_grain_id):
+                return render_template(
+                    'marketplace_new.html',
+                    categories=categories,
+                    units=units,
+                    user_farms=user_farms,
+                    user_grain_scans=user_grain_scans,
+                    error="Invalid grain scan selection.",
+                ), 400
+            gs_id = int(raw_grain_id)
+            if not 1 <= gs_id <= 2**63 - 1:
+                abort(404)
+            gs_obj = GrainScan.query.filter_by(id=gs_id, user_id=current_user.id).first_or_404()
+            selected_grain_id = gs_obj.id
+
+        listing = MarketListing(
+            seller_id=current_user.id,
+            farm_id=selected_farm_id,
+            grain_scan_id=selected_grain_id,
+            listing_type=cleaned["listing_type"],
+            category=cleaned["category"],
+            title=cleaned["title"],
+            description=cleaned["description"],
+            price_inr=cleaned["price_inr"],
+            unit=cleaned["unit"],
+            quantity=cleaned["quantity"],
+            location=cleaned["location"],
+            status='active',
+        )
+        try:
+            db.session.add(listing)
+            db.session.commit()
+        except Exception as e:
+            db.session.rollback()
+            print(f"Marketplace create error: {type(e).__name__}")
+            return render_template(
+                'marketplace_new.html',
+                categories=categories,
+                units=units,
+                user_farms=user_farms,
+                user_grain_scans=user_grain_scans,
+                error="Failed to publish listing.",
+            ), 500
+        return redirect(url_for('marketplace_my'))
+
+    return render_template(
+        'marketplace_new.html',
+        categories=categories,
+        units=units,
+        user_farms=user_farms,
+        user_grain_scans=user_grain_scans,
+    )
+
+
+@app.route('/marketplace/<int:listing_id>/inquire', methods=['POST'])
+@login_required
+def marketplace_inquire(listing_id):
+    if not 1 <= listing_id <= 2**63 - 1:
+        abort(404)
+    listing = MarketListing.query.filter_by(id=listing_id, status='active').first_or_404()
+    if listing.seller_id == current_user.id:
+        return "You cannot send an inquiry to your own listing.", 400
+    cleaned, err = marketplace_service.validate_inquiry_form(request.form)
+    if err:
+        return err, 400
+    inquiry = MarketInquiry(
+        listing_id=listing.id,
+        buyer_id=current_user.id,
+        message=cleaned["message"],
+        contact_info=cleaned["contact_info"],
+    )
+    try:
+        db.session.add(inquiry)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Marketplace inquiry error: {type(e).__name__}")
+        return "Failed to send inquiry.", 500
+    return redirect(url_for('marketplace_index', notice='inquiry_sent'))
+
+
+@app.route('/marketplace/<int:listing_id>/toggle-status', methods=['POST'])
+@login_required
+def marketplace_toggle_status(listing_id):
+    if not 1 <= listing_id <= 2**63 - 1:
+        abort(404)
+    listing = MarketListing.query.filter_by(id=listing_id, seller_id=current_user.id).first_or_404()
+    listing.status = 'closed' if listing.status == 'active' else 'active'
+    try:
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Marketplace toggle error: {type(e).__name__}")
+        return "Failed to update listing status.", 500
+    return redirect(url_for('marketplace_my'))
+
+
+@app.route('/marketplace/<int:listing_id>/delete', methods=['POST'])
+@login_required
+def marketplace_delete(listing_id):
+    if not 1 <= listing_id <= 2**63 - 1:
+        abort(404)
+    listing = MarketListing.query.filter_by(id=listing_id, seller_id=current_user.id).first_or_404()
+    try:
+        db.session.delete(listing)
+        db.session.commit()
+    except Exception as e:
+        db.session.rollback()
+        print(f"Marketplace delete error: {type(e).__name__}")
+        return "Failed to delete listing.", 500
+    return redirect(url_for('marketplace_my'))
 
 
 if __name__ == '__main__':

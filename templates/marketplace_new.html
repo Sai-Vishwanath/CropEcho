@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>New Listing | CropEcho Marketplace</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+    <script src="https://unpkg.com/@phosphor-icons/web"></script>
+    <style>
+        .navbar { z-index: 1000; position: sticky; top: 0; }
+        .form-wrap { max-width: 720px; margin: 2.5rem auto 4rem; padding: 0 20px; }
+        .form-card { background: #ffffff; border-radius: 20px; padding: 2rem; border: 1px solid #e2e8f0; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.03); }
+        .form-row { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; margin-bottom: 1rem; }
+        .form-field { display: flex; flex-direction: column; gap: 0.35rem; margin-bottom: 1rem; }
+        .form-row .form-field { margin-bottom: 0; }
+        .form-field label { font-size: 0.88rem; font-weight: 700; color: #1e293b; }
+        .form-field input, .form-field select, .form-field textarea { padding: 0.65rem 0.8rem; border: 1px solid #cbd5e1; border-radius: 10px; font-family: inherit; font-size: 0.95rem; }
+        .btn-primary { background: #1b4332; color: #ffffff; border: none; border-radius: 10px; padding: 0.8rem 1.4rem; font-weight: 700; cursor: pointer; font-family: inherit; font-size: 0.95rem; }
+        .btn-primary:hover { background: #2d6a4f; }
+        .alert-err { background: #fee2e2; color: #991b1b; border: 1px solid #fca5a5; border-radius: 10px; padding: 0.75rem 1rem; font-weight: 600; margin-bottom: 1rem; }
+        @media (max-width: 640px) { .form-row { grid-template-columns: 1fr; } }
+    </style>
+</head>
+<body style="background-color: #f8fafc;">
+    <nav class="navbar">
+        <a href="/" class="brand"><i class="ph-fill ph-leaf" aria-hidden="true"></i> CropEcho</a>
+        <div class="nav-links">
+            <a href="/marketplace">← Back to Marketplace</a>
+            <a href="/marketplace/my">My Listings</a>
+        </div>
+    </nav>
+
+    <main class="form-wrap">
+        <div class="form-card">
+            <h1 style="color: #1b4332; margin: 0 0 0.35rem; font-size: 1.6rem;">Post a Marketplace Listing</h1>
+            <p style="color: #475569; margin: 0 0 1.25rem;">List your harvest directly for buyers or offer seeds, pesticides, and inputs at fair prices.</p>
+
+            {% if error %}
+                <p class="alert-err" role="alert">{{ error }}</p>
+            {% endif %}
+
+            <form action="/marketplace/new" method="POST">
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div class="form-row">
+                    <div class="form-field">
+                        <label for="mp-type">Listing Type</label>
+                        <select id="mp-type" name="listing_type" required>
+                            <option value="sell_harvest">Sell Harvest Yield</option>
+                            <option value="sell_input">Sell Farm Inputs (Seeds/Pesticides/etc.)</option>
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <label for="mp-category">Category</label>
+                        <select id="mp-category" name="category" required>
+                            {% for cat in categories %}
+                                <option value="{{ cat }}">{{ cat }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-field">
+                    <label for="mp-title">Title</label>
+                    <input id="mp-title" type="text" name="title" minlength="3" maxlength="100" placeholder="e.g. Grade A Sharbati Wheat — Fresh Harvest" required>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-field">
+                        <label for="mp-price">Price (INR &#8377;)</label>
+                        <input id="mp-price" type="number" name="price_inr" min="1" max="10000000" step="0.01" placeholder="e.g. 2400" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="mp-unit">Unit</label>
+                        <select id="mp-unit" name="unit" required>
+                            {% for u in units %}
+                                <option value="{{ u }}">{{ u }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-field">
+                        <label for="mp-qty">Available Quantity</label>
+                        <input id="mp-qty" type="number" name="quantity" min="0.01" max="1000000" step="0.01" placeholder="e.g. 25" required>
+                    </div>
+                    <div class="form-field">
+                        <label for="mp-loc">Location (Village / District / State)</label>
+                        <input id="mp-loc" type="text" name="location" minlength="2" maxlength="100" placeholder="e.g. Ludhiana, Punjab" required>
+                    </div>
+                </div>
+
+                <div class="form-row">
+                    <div class="form-field">
+                        <label for="mp-farm">Link Your Farm (Optional)</label>
+                        <select id="mp-farm" name="farm_id">
+                            <option value="">— None —</option>
+                            {% for f in user_farms %}
+                                <option value="{{ f.id }}">{{ f.name }} ({{ f.crop_type }})</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                    <div class="form-field">
+                        <label for="mp-grain">Attach Grain Quality Scan (Optional)</label>
+                        <select id="mp-grain" name="grain_scan_id">
+                            <option value="">— None —</option>
+                            {% for gs in user_grain_scans %}
+                                <option value="{{ gs.id }}">{{ gs.grade }} ({{ gs.healthy_pct }}% Healthy) &middot; {{ gs.created_at.strftime('%Y-%m-%d') }}</option>
+                            {% endfor %}
+                        </select>
+                    </div>
+                </div>
+
+                <div class="form-field">
+                    <label for="mp-desc">Description (Optional)</label>
+                    <textarea id="mp-desc" name="description" rows="3" maxlength="1000" placeholder="Moisture content, packing, delivery or pickup preferences..."></textarea>
+                </div>
+
+                <button type="submit" class="btn-primary">Publish Listing</button>
+            </form>
+        </div>
+    </main>
+</body>
+</html>

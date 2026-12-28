@@ -91,15 +91,20 @@ class DashboardAccess(unittest.TestCase):
         gg_spec = importlib.util.spec_from_file_location("core.grain_grading", repo / "core/grain_grading.py")
         gg_mod = importlib.util.module_from_spec(gg_spec)
         gg_spec.loader.exec_module(gg_mod)
+        mp_spec = importlib.util.spec_from_file_location("core.marketplace_service", repo / "core/marketplace_service.py")
+        mp_mod = importlib.util.module_from_spec(mp_spec)
+        mp_spec.loader.exec_module(mp_mod)
         core_pkg = ModuleType("core")
         core_pkg.__path__ = [str(repo / "core")]
         core_pkg.satellite_service = sat_mod
         core_pkg.sustainability_service = sus_mod
         core_pkg.grain_grading = gg_mod
+        core_pkg.marketplace_service = mp_mod
         modules["core"] = core_pkg
         modules["core.satellite_service"] = sat_mod
         modules["core.sustainability_service"] = sus_mod
         modules["core.grain_grading"] = gg_mod
+        modules["core.marketplace_service"] = mp_mod
 
         spec = importlib.util.spec_from_file_location("dashboard_fixture", root / "app.py")
         a = importlib.util.module_from_spec(spec)
@@ -1341,6 +1346,132 @@ class DashboardAccess(unittest.TestCase):
                 self.assertIsNone(a.db.session.get(a.GrainScan, scan_id))
         finally:
             with a.app.app_context():
+                a.GrainScan.query.delete()
+                a.db.session.commit()
+
+    def test_marketplace_isolation_and_grain_link(self):
+        a = self.app_module
+        orchard_id = self.ids["Orchard"]
+        meadow_id = self.ids["Meadow"]
+        anon = a.app.test_client()
+
+        # Public browse works; auth routes redirect; nav links present
+        self.assertEqual(anon.get("/marketplace").status_code, 200)
+        self.assertEqual(anon.get("/marketplace/my").status_code, 302)
+        self.assertEqual(anon.get("/marketplace/new").status_code, 302)
+        self.assertIn('href="/marketplace"', anon.get("/").text)
+        self.assertIn('href="/marketplace"', self.alice.get(f"/dashboard?farm_id={orchard_id}").text)
+
+        # Arbitrary notice query text must not reflect
+        spoof = anon.get("/marketplace?notice=Fake+Urgent+Payment")
+        self.assertNotIn("Fake Urgent Payment", spoof.text)
+
+        tok_a = self.csrf_token(self.alice)
+        tok_b = self.csrf_token(self.bob)
+
+        try:
+            with a.app.app_context():
+                alice_gs = a.GrainScan(
+                    user_id=a.User.query.filter_by(username="alice").first().id,
+                    farm_id=orchard_id,
+                    image_filename="a" * 32 + ".jpg",
+                    healthy_count=19, bad_count=1, impurity_count=0,
+                    total_count=20, healthy_pct=95.0, grade="Grade A",
+                )
+                bob_gs = a.GrainScan(
+                    user_id=a.User.query.filter_by(username="bob").first().id,
+                    farm_id=meadow_id,
+                    image_filename="b" * 32 + ".jpg",
+                    healthy_count=10, bad_count=10, impurity_count=0,
+                    total_count=20, healthy_pct=50.0, grade="Grade C",
+                )
+                a.db.session.add_all([alice_gs, bob_gs])
+                a.db.session.commit()
+                alice_gs_id = alice_gs.id
+                bob_gs_id = bob_gs.id
+
+            base_form = {
+                "csrf_token": tok_a,
+                "listing_type": "sell_harvest",
+                "category": "Wheat",
+                "title": "Alice Sharbati Harvest",
+                "description": "Clean dry rabi wheat",
+                "price_inr": "2400",
+                "unit": "quintal",
+                "quantity": "15",
+                "location": "Ludhiana, Punjab",
+            }
+            # Missing CSRF rejected (400)
+            no_csrf = dict(base_form)
+            no_csrf.pop("csrf_token")
+            self.assertEqual(self.alice.post("/marketplace/new", data=no_csrf).status_code, 400)
+
+            # Foreign farm_id and foreign grain_scan_id rejected (404)
+            self.assertEqual(self.alice.post("/marketplace/new", data={**base_form, "farm_id": str(meadow_id)}).status_code, 404)
+            self.assertEqual(self.alice.post("/marketplace/new", data={**base_form, "grain_scan_id": str(bob_gs_id)}).status_code, 404)
+
+            # Valid listing with Alice's farm & Grade A grain scan
+            r_create = self.alice.post("/marketplace/new", data={
+                **base_form,
+                "farm_id": str(orchard_id),
+                "grain_scan_id": str(alice_gs_id),
+            })
+            self.assertEqual(r_create.status_code, 302)
+            with a.app.app_context():
+                listing = a.MarketListing.query.order_by(a.MarketListing.id.desc()).first()
+                listing_id = listing.id
+
+            # Public page shows title, Grade A badge, and filters correctly
+            pub = anon.get("/marketplace?type=sell_harvest&category=Wheat")
+            self.assertEqual(pub.status_code, 200)
+            self.assertIn("Alice Sharbati Harvest", pub.text)
+            self.assertIn("Grade A", pub.text)
+            self.assertIn("95.0% Healthy", pub.text)
+
+            # Self-inquiry rejected (400)
+            self.assertEqual(self.alice.post(f"/marketplace/{listing_id}/inquire", data={
+                "csrf_token": tok_a, "message": "Self test inquiry", "contact_info": "9999988888",
+            }).status_code, 400)
+
+            # Bob submits private inquiry
+            secret_phone = "9876500011"
+            r_inq = self.bob.post(f"/marketplace/{listing_id}/inquire", data={
+                "csrf_token": tok_b, "message": "Need 10 quintals soon", "contact_info": secret_phone,
+            })
+            self.assertEqual(r_inq.status_code, 302)
+            self.assertIn("notice=inquiry_sent", r_inq.headers["Location"])
+            self.assertIn("Your inquiry was sent privately", anon.get("/marketplace?notice=inquiry_sent").text)
+
+            # Public browse MUST NEVER leak Bob's contact info or inquiry message
+            pub_after = anon.get("/marketplace")
+            self.assertNotIn(secret_phone, pub_after.text)
+            self.assertNotIn("Need 10 quintals soon", pub_after.text)
+
+            # Alice sees incoming private inquiry; Bob sees it under sent inquiries
+            alice_my = self.alice.get("/marketplace/my")
+            self.assertIn("Need 10 quintals soon", alice_my.text)
+            self.assertIn(secret_phone, alice_my.text)
+            bob_my = self.bob.get("/marketplace/my")
+            self.assertIn("Alice Sharbati Harvest", bob_my.text)
+            self.assertIn("Need 10 quintals soon", bob_my.text)
+
+            # Bob cannot close or delete Alice's listing (404)
+            self.assertEqual(self.bob.post(f"/marketplace/{listing_id}/toggle-status", data={"csrf_token": tok_b}).status_code, 404)
+            self.assertEqual(self.bob.post(f"/marketplace/{listing_id}/delete", data={"csrf_token": tok_b}).status_code, 404)
+
+            # Owner close hides listing from public browse
+            self.assertEqual(self.alice.post(f"/marketplace/{listing_id}/toggle-status", data={"csrf_token": tok_a}).status_code, 302)
+            self.assertNotIn("Alice Sharbati Harvest", anon.get("/marketplace").text)
+
+            # Owner delete removes listing and cascades inquiries
+            self.assertEqual(self.alice.post(f"/marketplace/{listing_id}/delete", data={"csrf_token": tok_a}).status_code, 302)
+            with a.app.app_context():
+                self.assertIsNone(a.db.session.get(a.MarketListing, listing_id))
+                self.assertEqual(a.MarketInquiry.query.filter_by(listing_id=listing_id).count(), 0)
+        finally:
+            with a.app.app_context():
+                a.MarketInquiry.query.delete()
+                a.MarketListing.query.delete()
                 a.GrainScan.query.delete()
                 a.db.session.commit()
 

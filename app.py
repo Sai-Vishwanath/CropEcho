@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
 from datetime import datetime, timezone
-from inference.predict_disease import predict_wheat_disease
+from inference.predict_disease import is_crop_disease_model_available, predict_crop_disease
 from inference.predict_grain import predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
 from core import grain_grading, marketplace_service, satellite_service, sustainability_service, yield_model
@@ -845,7 +845,7 @@ def dashboard():
         sensors = engine.generate_sensor_data()
         ndvi = engine.get_satellite_mock()
         history = []
-        ai_advice = "Explorer mode displays estimated weather and soil values. Register and select a Wheat farm to run Tri-Modal Fusion AI scans."
+        ai_advice = "Explorer mode displays estimated weather and soil values. Register and select a Wheat, Paddy, or Cotton farm to run Tri-Modal Fusion AI scans."
 
 
     satellite_summary, latest_sat_obs = _dashboard_ndvi_override(current_farm)
@@ -890,6 +890,7 @@ def dashboard():
                            sowing_date_is_default=sowing_date_is_default,
                            projected_yield=projected_yield,
                            ml_yield=ml_yield,
+                           fusion_supported=is_crop_disease_model_available(crop),
                            sustainability=sustainability,
                            stage_name=stage_name, 
                            stage_num=stage_num)
@@ -897,18 +898,28 @@ def dashboard():
 @app.route('/disease-check', methods=['GET', 'POST'])
 @login_required
 def disease_check():
+    crop_options = [c for c in ("Wheat", "Paddy", "Cotton") if is_crop_disease_model_available(c)] or ["Wheat"]
+    selected_crop = crop_options[0]
+
     if request.method == 'POST':
+        requested_crop = (request.form.get('crop_type') or 'Wheat').strip()
+        if requested_crop not in {"Wheat", "Paddy", "Cotton"}:
+            return render_template('disease_check.html', result=None, error="Invalid crop selection.", crop_options=crop_options, selected_crop=selected_crop), 400
+        if not is_crop_disease_model_available(requested_crop):
+            return render_template('disease_check.html', result=None, error=f"Disease model for {requested_crop} is not installed.", crop_options=crop_options, selected_crop=selected_crop), 422
+        selected_crop = requested_crop
+
         file = request.files.get('file')
         if not file or file.filename == '':
-            return render_template('disease_check.html', result=None, error="Please select an image file."), 400
+            return render_template('disease_check.html', result=None, error="Please select an image file.", crop_options=crop_options, selected_crop=selected_crop), 400
         try:
             filepath, stored_name = _save_validated_image(file, current_user.id)
         except ValueError as e:
-            return render_template('disease_check.html', result=None, error=str(e)), 400
+            return render_template('disease_check.html', result=None, error=str(e), crop_options=crop_options, selected_crop=selected_crop), 400
 
         try:
-            disease, conf = predict_wheat_disease(filepath)
-            result_text = f"Identified: {disease.replace('_', ' ').title()} ({conf:.2f}% Confidence)"
+            disease, conf = predict_crop_disease(filepath, selected_crop)
+            result_text = f"[{selected_crop}] Identified: {disease.replace('_', ' ').title()} ({conf:.2f}% Confidence)"
         except Exception as e:
             print(f"Disease vision error: {type(e).__name__}")
             _safe_unlink(filepath)
@@ -916,15 +927,19 @@ def disease_check():
                 'disease_check.html',
                 result=None,
                 error="Vision model failed to process the image. Please try again.",
+                crop_options=crop_options,
+                selected_crop=selected_crop,
             ), 502
 
         return render_template(
             'disease_check.html',
             result=result_text,
             image_url=url_for('serve_uploaded_image', filename=stored_name),
+            crop_options=crop_options,
+            selected_crop=selected_crop,
         )
 
-    return render_template('disease_check.html', result=None)
+    return render_template('disease_check.html', result=None, crop_options=crop_options, selected_crop=selected_crop)
 
 @app.route('/grain-check', methods=['GET', 'POST'])
 @login_required
@@ -1139,12 +1154,12 @@ def get_active_farms():
 def fusion_scan(farm_id):
     farm = get_owned_farm_or_404(farm_id)
 
-    if farm.crop_type != 'Wheat':
+    if farm.crop_type not in {'Wheat', 'Paddy', 'Cotton'} or not is_crop_disease_model_available(farm.crop_type):
         return jsonify({
             "status": "unsupported_crop",
             "disease": None,
             "confidence": None,
-            "advice": "Leaf disease fusion scanning is currently supported for Wheat only.",
+            "advice": f"Leaf disease fusion scanning is not currently available for {farm.crop_type}.",
             "sources": [],
             "validated": False,
         }), 422
@@ -1163,7 +1178,7 @@ def fusion_scan(farm_id):
         try:
             # 2. Run Vision AI (ResNet-50)
             try:
-                disease, conf = predict_wheat_disease(filepath)
+                disease, conf = predict_crop_disease(filepath, farm.crop_type)
                 disease_display = disease.replace('_', ' ').title()
                 confidence_val = round(float(conf), 2)
             except Exception as e:

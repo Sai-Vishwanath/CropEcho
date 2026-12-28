@@ -71,16 +71,19 @@ class DashboardAccess(unittest.TestCase):
         })
         cls.vision = Mock(return_value=("brown_rust", 98.0))
         cls.grain = Mock(return_value=[{"name": "healthy seed", "confidence": 0.95}])
+        cls.model_available = Mock(side_effect=lambda c: c == "Wheat")
         modules = {}
         for name, symbol, stub in [
             ("dotenv", "load_dotenv", Mock()),
             ("core.sensor_engine", "CropEchoEngine", cls.engine),
             ("rag_engine", "get_rag_advice", cls.rag),
             ("inference.predict_grain", "predict_wheat_quality", cls.grain),
-            ("inference.predict_disease", "predict_wheat_disease", cls.vision),
+            ("inference.predict_disease", "predict_crop_disease", cls.vision),
         ]:
             modules[name] = ModuleType(name)
             setattr(modules[name], symbol, stub)
+        modules["inference.predict_disease"].is_crop_disease_model_available = cls.model_available
+        modules["inference.predict_disease"].predict_wheat_disease = cls.vision
 
         sat_spec = importlib.util.spec_from_file_location("core.satellite_service", repo / "core/satellite_service.py")
         sat_mod = importlib.util.module_from_spec(sat_spec)
@@ -813,6 +816,17 @@ class DashboardAccess(unittest.TestCase):
             self.assertEqual(res.get_json()["status"], "unsupported_crop")
             self.vision.assert_not_called()
             self.rag.assert_not_called()
+
+            # Once Paddy model checkpoint is available, Paddy fusion scan runs cleanly.
+            with patch.object(self.model_available, "side_effect", lambda c: c in {"Wheat", "Paddy"}):
+                ok_paddy = self.alice.post(
+                    f"/api/farm/{paddy_id}/fusion-scan",
+                    data={"file": (io.BytesIO(VALID_PNG), "leaf.png")},
+                    headers=headers,
+                )
+            self.assertEqual(ok_paddy.status_code, 200)
+            self.vision.assert_called_once()
+            self.assertEqual(self.vision.call_args[0][1], "Paddy")
         finally:
             with a.app.app_context():
                 paddy = a.db.session.get(a.Farm, paddy_id)

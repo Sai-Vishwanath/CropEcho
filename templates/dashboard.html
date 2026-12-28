@@ -404,10 +404,10 @@
                         {% endif %}
                     </div>
                     
-                    {% set is_non_wheat_farm = farm and farm.crop_type != 'Wheat' %}
-                    {% if is_non_wheat_farm %}
-                    <label for="leaf-upload" class="btn-jump" aria-disabled="true" title="Leaf disease scanning is currently supported for Wheat farms only." style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; cursor: not-allowed; padding: 6px 12px; font-size: 0.8rem; border-radius: 8px;">
-                        <i class="ph-bold ph-lock-simple" aria-hidden="true"></i> Wheat Only
+                    {% set fusion_disabled = farm and not (fusion_supported | default(farm.crop_type == 'Wheat')) %}
+                    {% if fusion_disabled %}
+                    <label for="leaf-upload" class="btn-jump" aria-disabled="true" title="Leaf disease model not available for {{ farm.crop_type }}." style="background: #f1f5f9; color: #334155; border: 1px solid #cbd5e1; cursor: not-allowed; padding: 6px 12px; font-size: 0.8rem; border-radius: 8px;">
+                        <i class="ph-bold ph-lock-simple" aria-hidden="true"></i> Model Unavailable
                     </label>
                     <input type="file" id="leaf-upload" style="display: none;" accept="image/*" disabled onchange="runFusionScan(this)">
                     {% else %}

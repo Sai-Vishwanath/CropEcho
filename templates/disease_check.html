@@ -62,7 +62,7 @@
             <h1 style="color: #1b4332; margin-top: 0; font-size: 1.5rem; display: flex; align-items: center; gap: 10px;">
                 <i class="ph-bold ph-scan" aria-hidden="true" style="color: #2e7d32; font-size: 2rem;"></i> Disease Scanner
             </h1>
-            <p style="color: #475569; line-height: 1.5;">Upload a clear image of a wheat leaf. Our ResNet-50 model will analyze the cellular structure for biological stress.</p>
+            <p style="color: #475569; line-height: 1.5;">Upload a clear image of a Wheat, Paddy, or Cotton leaf. Our trained ResNet-50 models analyze cellular patterns for biological stress.</p>
             
             {% if error %}
                 <p role="alert" style="background: #fee2e2; color: #991b1b; padding: 0.75rem 1rem; border-radius: 10px; margin-top: 1rem; font-size: 0.9rem; font-weight: 600;">{{ error }}</p>
@@ -70,6 +70,14 @@
 
             <form action="/disease-check" method="POST" enctype="multipart/form-data" id="upload-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <div style="margin-top: 1rem;">
+                    <label for="crop-type-select" style="display: block; font-size: 0.85rem; font-weight: 700; color: #1e293b; margin-bottom: 0.35rem;">Select Crop Type</label>
+                    <select id="crop-type-select" name="crop_type" style="width: 100%; padding: 0.6rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-family: inherit; font-size: 0.95rem;">
+                        {% for c in (crop_options if crop_options else ['Wheat']) %}
+                            <option value="{{ c }}" {% if (selected_crop | default('Wheat')) == c %}selected{% endif %}>{{ c }}</option>
+                        {% endfor %}
+                    </select>
+                </div>
                 <div class="upload-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
                     <i class="ph ph-upload-simple" aria-hidden="true" style="font-size: 3.5rem; color: #64748b; margin-bottom: 10px;"></i>
                     <span style="font-weight: bold; color: #1e293b;">Drag & Drop your leaf image here</span>

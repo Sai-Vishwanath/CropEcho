@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Wheat Disease Classification | CropEcho</title>
+    <title>Crop Disease Classification | CropEcho</title>
     <script src="https://unpkg.com/@phosphor-icons/web"></script>
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
     <style>
@@ -14,8 +14,58 @@
         .card { background: white; padding: 2.5rem; border-radius: 24px; box-shadow: 0 4px 20px rgba(0,0,0,0.03); border: 1px solid rgba(0,0,0,0.05); }
         
         /* Upload Zone styles merged with your classes */
-        .upload-zone { border: 2px dashed #cbd5e1; border-radius: 16px; padding: 4rem 2rem; text-align: center; cursor: pointer; transition: 0.3s; background: #f8fafc; margin-top: 1.5rem; display: flex; flex-direction: column; align-items: center; }
+        .upload-zone { border: 2px dashed #cbd5e1; border-radius: 16px; padding: 4rem 2rem; text-align: center; cursor: pointer; transition: border-color 180ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms cubic-bezier(0.23, 1, 0.32, 1); background: #f8fafc; margin-top: 1.5rem; display: flex; flex-direction: column; align-items: center; }
         .upload-zone:hover, .upload-zone.dragover { border-color: #2e7d32; background: #f0fdf4; }
+
+        /* Animated Crop Selector Dropdown (transform + opacity only, strong ease-out) */
+        .crop-select { position: relative; margin-top: 1rem; --ease-ui: cubic-bezier(0.23, 1, 0.32, 1); }
+        .crop-select-label { display: block; font-size: 0.85rem; font-weight: 700; color: #1e293b; margin-bottom: 0.4rem; }
+        .crop-select-trigger {
+            width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+            padding: 0.72rem 0.95rem; border: 1.5px solid #cbd5e1; border-radius: 12px; background: #ffffff;
+            color: #0f172a; font-family: inherit; font-size: 0.96rem; font-weight: 600; cursor: pointer;
+            transition: border-color 160ms var(--ease-ui), box-shadow 160ms var(--ease-ui), background-color 160ms var(--ease-ui), transform 120ms var(--ease-ui);
+        }
+        .crop-select-trigger:focus-visible { outline: none; border-color: #2e7d32; box-shadow: 0 0 0 3px rgba(46, 125, 50, 0.16); }
+        .crop-select-trigger:active { transform: scale(0.99); }
+        .crop-select.open .crop-select-trigger { border-color: #2e7d32; box-shadow: 0 0 0 3px rgba(46, 125, 50, 0.16); background: #f8fdf9; }
+        .crop-trigger-left { display: inline-flex; align-items: center; gap: 0.55rem; }
+        .crop-badge-dot { width: 9px; height: 9px; border-radius: 999px; background: #2e7d32; flex-shrink: 0; }
+        .crop-badge-dot[data-crop="Paddy"] { background: #0284c7; }
+        .crop-badge-dot[data-crop="Cotton"] { background: #b45309; }
+        .crop-chevron { width: 16px; height: 16px; color: #475569; flex-shrink: 0; transition: transform 180ms var(--ease-ui), color 160ms var(--ease-ui); }
+        .crop-select.open .crop-chevron { transform: rotate(180deg); color: #1b4332; }
+        .crop-select-menu {
+            position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40;
+            list-style: none; margin: 0; padding: 6px; border-radius: 14px;
+            background: #ffffff; border: 1px solid #cbd5e1;
+            box-shadow: 0 14px 30px rgba(15, 23, 42, 0.12), 0 4px 10px rgba(15, 23, 42, 0.05);
+            transform-origin: top center;
+            opacity: 0; transform: translateY(-6px) scale(0.96); pointer-events: none;
+            transition: opacity 150ms var(--ease-ui), transform 180ms var(--ease-ui);
+        }
+        .crop-select.open .crop-select-menu { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+        .crop-option {
+            display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+            padding: 0.62rem 0.78rem; border-radius: 9px; cursor: pointer;
+            color: #1e293b; font-size: 0.94rem; font-weight: 600;
+            transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-ui);
+        }
+        .crop-option-main { display: inline-flex; align-items: center; gap: 0.55rem; }
+        .crop-option-sub { font-size: 0.76rem; color: #475569; font-weight: 500; }
+        .crop-option[aria-selected="true"] { background: #ecfdf5; color: #14532d; }
+        .crop-option-check { width: 15px; height: 15px; color: #16a34a; opacity: 0; transform: scale(0.85); transition: opacity 150ms var(--ease-ui), transform 150ms var(--ease-ui); }
+        .crop-option[aria-selected="true"] .crop-option-check { opacity: 1; transform: scale(1); }
+        @media (hover: hover) and (pointer: fine) {
+            .crop-select-trigger:hover { border-color: #2e7d32; background: #f8fdf9; }
+            .crop-option:hover, .crop-option.is-focused { background: #f0fdf4; color: #14532d; transform: translateX(2px); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .crop-select-menu { transform: none; transition: opacity 140ms ease; }
+            .crop-select.open .crop-select-menu { transform: none; }
+            .crop-chevron, .crop-option, .crop-select-trigger { transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+            .crop-option:hover, .crop-option.is-focused { transform: none; }
+        }
         
         @media (max-width: 800px) {
             .main-grid { grid-template-columns: 1fr; }
@@ -70,13 +120,37 @@
 
             <form action="/disease-check" method="POST" enctype="multipart/form-data" id="upload-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-                <div style="margin-top: 1rem;">
-                    <label for="crop-type-select" style="display: block; font-size: 0.85rem; font-weight: 700; color: #1e293b; margin-bottom: 0.35rem;">Select Crop Type</label>
-                    <select id="crop-type-select" name="crop_type" style="width: 100%; padding: 0.6rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-family: inherit; font-size: 0.95rem;">
-                        {% for c in (crop_options if crop_options else ['Wheat']) %}
-                            <option value="{{ c }}" {% if (selected_crop | default('Wheat')) == c %}selected{% endif %}>{{ c }}</option>
+                {% set available_crops = crop_options if crop_options else ['Wheat'] %}
+                {% set current_crop_val = selected_crop | default(available_crops[0]) %}
+                {% set crop_hints = {'Wheat': '15 leaf classes', 'Paddy': '6 field classes', 'Cotton': '10 field classes'} %}
+                <div class="crop-select" id="crop-select-widget">
+                    <span class="crop-select-label" id="crop-select-label">Select Crop Type</span>
+                    <input type="hidden" id="crop-type-input" name="crop_type" value="{{ current_crop_val }}">
+                    <button type="button" class="crop-select-trigger" id="crop-select-trigger"
+                            aria-haspopup="listbox" aria-expanded="false" aria-labelledby="crop-select-label crop-select-value">
+                        <span class="crop-trigger-left">
+                            <span class="crop-badge-dot" id="crop-trigger-dot" data-crop="{{ current_crop_val }}" aria-hidden="true"></span>
+                            <span id="crop-select-value">{{ current_crop_val }}</span>
+                        </span>
+                        <svg class="crop-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M6 9l6 6 6-6"/>
+                        </svg>
+                    </button>
+                    <ul class="crop-select-menu" id="crop-select-menu" role="listbox" tabindex="-1" aria-labelledby="crop-select-label">
+                        {% for c in available_crops %}
+                        <li class="crop-option" role="option" data-value="{{ c }}"
+                            aria-selected="{{ 'true' if current_crop_val == c else 'false' }}">
+                            <span class="crop-option-main">
+                                <span class="crop-badge-dot" data-crop="{{ c }}" aria-hidden="true"></span>
+                                <span>{{ c }}</span>
+                                <span class="crop-option-sub">{{ crop_hints.get(c, 'ResNet-50') }}</span>
+                            </span>
+                            <svg class="crop-option-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 13l4 4L19 7"/>
+                            </svg>
+                        </li>
                         {% endfor %}
-                    </select>
+                    </ul>
                 </div>
                 <div class="upload-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
                     <i class="ph ph-upload-simple" aria-hidden="true" style="font-size: 3.5rem; color: #64748b; margin-bottom: 10px;"></i>
@@ -151,6 +225,70 @@
             fileInput.files = files;
             uploadForm.submit(); // Automatically submit when file is dropped
         });
+
+        // Accessible animated crop dropdown
+        (function initCropSelect() {
+            const widget = document.getElementById('crop-select-widget');
+            const trigger = document.getElementById('crop-select-trigger');
+            const menu = document.getElementById('crop-select-menu');
+            const hiddenInput = document.getElementById('crop-type-input');
+            const valueEl = document.getElementById('crop-select-value');
+            const triggerDot = document.getElementById('crop-trigger-dot');
+            const options = Array.from(menu.querySelectorAll('.crop-option'));
+            let focusIdx = Math.max(0, options.findIndex(o => o.getAttribute('aria-selected') === 'true'));
+
+            function setOpen(nextOpen) {
+                widget.classList.toggle('open', nextOpen);
+                trigger.setAttribute('aria-expanded', String(nextOpen));
+                if (nextOpen) {
+                    focusIdx = Math.max(0, options.findIndex(o => o.getAttribute('aria-selected') === 'true'));
+                    highlightOption(focusIdx);
+                }
+            }
+
+            function highlightOption(idx) {
+                options.forEach((opt, i) => opt.classList.toggle('is-focused', i === idx));
+            }
+
+            function selectOption(opt) {
+                const val = opt.getAttribute('data-value');
+                hiddenInput.value = val;
+                valueEl.textContent = val;
+                triggerDot.setAttribute('data-crop', val);
+                options.forEach(o => o.setAttribute('aria-selected', String(o === opt)));
+                setOpen(false);
+                trigger.focus();
+            }
+
+            trigger.addEventListener('click', () => setOpen(!widget.classList.contains('open')));
+            options.forEach((opt, idx) => {
+                opt.addEventListener('click', () => selectOption(opt));
+                opt.addEventListener('pointerenter', () => { focusIdx = idx; highlightOption(idx); });
+            });
+
+            trigger.addEventListener('keydown', (e) => {
+                const isOpen = widget.classList.contains('open');
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    if (!isOpen) {
+                        setOpen(true);
+                    } else {
+                        focusIdx = (focusIdx + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+                        highlightOption(focusIdx);
+                    }
+                } else if ((e.key === 'Enter' || e.key === ' ') && isOpen) {
+                    e.preventDefault();
+                    selectOption(options[focusIdx]);
+                } else if (e.key === 'Escape' && isOpen) {
+                    e.preventDefault();
+                    setOpen(false);
+                }
+            });
+
+            document.addEventListener('click', (e) => {
+                if (!widget.contains(e.target)) setOpen(false);
+            });
+        })();
     </script>
 </body>
 </html>

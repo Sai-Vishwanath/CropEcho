@@ -1,0 +1,31 @@
+{
+  "task": "wheatvision_defect_classification",
+  "arch": "resnet50",
+  "classes": [
+    "damaged",
+    "healthy"
+  ],
+  "split_counts": {
+    "train": 1043,
+    "val": 224,
+    "test": 224
+  },
+  "best_val_macro_f1": 0.9794,
+  "test_accuracy": 0.9866,
+  "test_macro_f1": 0.9841,
+  "per_class_test": {
+    "damaged": {
+      "precision": 0.9706,
+      "recall": 0.9851,
+      "f1-score": 0.9778,
+      "support": 67.0
+    },
+    "healthy": {
+      "precision": 0.9936,
+      "recall": 0.9873,
+      "f1-score": 0.9904,
+      "support": 157.0
+    }
+  },
+  "disclaimer": "Trained on CC BY 4.0 WheatVision grouped by original photo stem; validate on local mandi samples before commercial use."
+}

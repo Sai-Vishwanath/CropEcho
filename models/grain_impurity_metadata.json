@@ -1,0 +1,18 @@
+{
+  "task": "wheat_impurity_detection",
+  "arch": "yolov8n",
+  "classes": [
+    "bark",
+    "stone",
+    "straw",
+    "wheat husk"
+  ],
+  "epochs": 20,
+  "imgsz": 640,
+  "device_used": "cuda",
+  "test_map50": 0.915,
+  "test_map50_95": 0.6954,
+  "test_precision": 0.9075,
+  "test_recall": 0.8915,
+  "disclaimer": "Trained on industrial flow Wheat Impurity dataset (Henan Univ.); validate on phone-captured grain photos before field claims."
+}

@@ -61,7 +61,92 @@ def _get_model(model_path):
         return model
 
 
-def predict_wheat_quality(image_path, model_path='models/grain_yolov5_best.pt', output_path=None):
+def _load_wheatvision_model(model_path='models/wheatvision_defect_resnet50.pth'):
+    resolved_path = os.path.abspath(model_path)
+    if not os.path.isfile(resolved_path):
+        return None
+    with _MODEL_LOCK:
+        entry = _MODEL_CACHE.get(resolved_path)
+        if entry is None:
+            ckpt = torch.load(resolved_path, map_location=torch.device('cpu'), weights_only=True)
+            classes = ckpt['class_names']
+            model = models.resnet50()
+            model.fc = torch.nn.Linear(model.fc.in_features, len(classes))
+            model.load_state_dict(ckpt['model_state_dict'])
+            model.eval()
+            entry = (model, classes)
+            _MODEL_CACHE[resolved_path] = entry
+        return entry
+
+
+def _relabel_with_wheatvision(image_path, predictions_data, wv_path='models/wheatvision_defect_resnet50.pth', max_crops=120):
+    """Two-stage refinement: classify YOLOv5 grain box crops with WheatVision ResNet-50.
+
+    Returns (updated_predictions, used_two_stage_bool). Keeps legacy labels if the
+    WheatVision checkpoint is missing.
+    """
+    entry = _load_wheatvision_model(wv_path)
+    if entry is None or not predictions_data:
+        return predictions_data, False
+    cls_model, classes = entry
+
+    # Rank non-impurity boxes by detector confidence so dense piles cap cleanly
+    candidate_indices = sorted(
+        (
+            i for i, d in enumerate(predictions_data)
+            if "impurity" not in str(d.get("name", "")).lower()
+        ),
+        key=lambda i: float(predictions_data[i].get("confidence", 0.0)),
+        reverse=True,
+    )[:max_crops]
+    if not candidate_indices:
+        return predictions_data, False
+
+    with Image.open(image_path) as raw_img:
+        im = raw_img.convert("RGB")
+    w, h = im.size
+    tensors = []
+    valid_indices = []
+    for i in candidate_indices:
+        d = predictions_data[i]
+        x1, y1, x2, y2 = float(d["xmin"]), float(d["ymin"]), float(d["xmax"]), float(d["ymax"])
+        pw, ph = (x2 - x1) * 0.12, (y2 - y1) * 0.12
+        box = (max(0, int(x1 - pw)), max(0, int(y1 - ph)), min(w, int(x2 + pw)), min(h, int(y2 + ph)))
+        if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+            continue
+        tensors.append(_WHEATVISION_TF(im.crop(box)))
+        valid_indices.append(i)
+
+    if not tensors:
+        return predictions_data, False
+
+    with _INFERENCE_LOCK, torch.no_grad():
+        preds = []
+        for start in range(0, len(tensors), 32):
+            batch = torch.stack(tensors[start:start + 32])
+            logits = cls_model(batch)
+            probs = torch.nn.functional.softmax(logits, dim=1)
+            confs, idxs = probs.max(dim=1)
+            preds.extend(zip(idxs.tolist(), confs.tolist()))
+
+    updated = [dict(d) for d in predictions_data]
+    # Keep only classified grain boxes (+ any impurity boxes) when dense pile is capped
+    keep_set = {i for i, d in enumerate(predictions_data) if "impurity" in str(d.get("name", "")).lower()}
+    for i, (cls_idx, conf_val) in zip(valid_indices, preds):
+        wv_label = classes[int(cls_idx)]
+        updated[i]["name"] = "healthy seed" if wv_label == "healthy" else "bad seed"
+        updated[i]["confidence"] = round(float(conf_val), 4)
+        keep_set.add(i)
+
+    return [updated[i] for i in sorted(keep_set)], True
+
+
+def predict_wheat_quality(
+    image_path,
+    model_path='models/grain_yolov5_best.pt',
+    output_path=None,
+    wheatvision_path='models/wheatvision_defect_resnet50.pth',
+):
     model = _get_model(model_path)
 
     # Save annotated output to the requested path or default uploads path
@@ -75,29 +160,34 @@ def predict_wheat_quality(image_path, model_path='models/grain_yolov5_best.pt', 
 
     with _INFERENCE_LOCK:
         results = model(image_path)
-        predictions_data = results.pandas().xyxy[0].to_dict(orient="records")
-        if len(predictions_data) > 30:
-            # Draw clean color-coded boxes without unreadable overlapping text on dense piles
-            with Image.open(image_path) as raw_img:
-                rendered_img = raw_img.convert("RGB")
-            draw = ImageDraw.Draw(rendered_img)
-            for det in predictions_data:
-                name = str(det.get("name", "")).lower()
-                if "healthy" in name or "good" in name:
-                    color = (34, 197, 94)    # green
-                elif "bad" in name or "damaged" in name or "broken" in name:
-                    color = (239, 68, 68)    # red
-                else:
-                    color = (245, 158, 11)   # amber
-                draw.rectangle(
-                    [float(det["xmin"]), float(det["ymin"]), float(det["xmax"]), float(det["ymax"])],
-                    outline=color,
-                    width=2,
-                )
-        else:
-            results.render()  # Draws labeled boxes onto results.ims[0] in place
-            rendered_img = Image.fromarray(results.ims[0])
-        rendered_img.save(annotated_path)
+        raw_preds = results.pandas().xyxy[0].to_dict(orient="records")
+
+    predictions_data, used_two_stage = _relabel_with_wheatvision(
+        image_path, raw_preds, wv_path=wheatvision_path
+    )
+
+    if used_two_stage or len(predictions_data) > 30:
+        # Draw clean color-coded boxes matching the final (two-stage or dense) labels
+        with Image.open(image_path) as raw_img:
+            rendered_img = raw_img.convert("RGB")
+        draw = ImageDraw.Draw(rendered_img)
+        for det in predictions_data:
+            name = str(det.get("name", "")).lower()
+            if "healthy" in name or "good" in name:
+                color = (34, 197, 94)    # green
+            elif "bad" in name or "damaged" in name or "broken" in name:
+                color = (239, 68, 68)    # red
+            else:
+                color = (245, 158, 11)   # amber
+            draw.rectangle(
+                [float(det["xmin"]), float(det["ymin"]), float(det["xmax"]), float(det["ymax"])],
+                outline=color,
+                width=2,
+            )
+    else:
+        results.render()  # Draws labeled boxes onto results.ims[0] in place
+        rendered_img = Image.fromarray(results.ims[0])
+    rendered_img.save(annotated_path)
 
     return predictions_data
 
@@ -182,22 +272,10 @@ def predict_wheat_defect_cls(image_path, model_path='models/wheatvision_defect_r
 
     Returns None when the checkpoint is absent so callers degrade cleanly.
     """
-    resolved_path = os.path.abspath(model_path)
-    if not os.path.isfile(resolved_path):
+    entry = _load_wheatvision_model(model_path)
+    if entry is None:
         return None
-
-    with _MODEL_LOCK:
-        entry = _MODEL_CACHE.get(resolved_path)
-        if entry is None:
-            ckpt = torch.load(resolved_path, map_location=torch.device('cpu'), weights_only=True)
-            classes = ckpt['class_names']
-            model = models.resnet50()
-            model.fc = torch.nn.Linear(model.fc.in_features, len(classes))
-            model.load_state_dict(ckpt['model_state_dict'])
-            model.eval()
-            entry = (model, classes)
-            _MODEL_CACHE[resolved_path] = entry
-        model, classes = entry
+    model, classes = entry
 
     with Image.open(image_path) as raw_img:
         img = raw_img.convert("RGB")

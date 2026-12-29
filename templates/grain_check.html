@@ -105,9 +105,12 @@
                     {% endif %}
                     
                     {% if report %}
-                        <span style="display: inline-block; margin-bottom: 0.75rem; padding: 6px 16px; border-radius: 999px; font-weight: 800; font-size: 1rem; {% if report.tone == 'green' %}background:#dcfce7; color:#166534; border:1px solid #86efac;{% elif report.tone == 'amber' %}background:#fef3c7; color:#92400e; border:1px solid #fcd34d;{% elif report.tone == 'red' %}background:#fee2e2; color:#991b1b; border:1px solid #fca5a5;{% else %}background:#e2e8f0; color:#334155; border:1px solid #cbd5e1;{% endif %}">
-                            {{ report.grade }} &middot; {{ report.healthy_pct }}% Healthy
-                        </span>
+                        <div style="margin-bottom: 0.75rem; display: flex; flex-direction: column; align-items: center; gap: 0.3rem;">
+                            <span style="display: inline-block; padding: 6px 16px; border-radius: 999px; font-weight: 800; font-size: 1rem; {% if report.tone == 'green' %}background:#dcfce7; color:#166534; border:1px solid #86efac;{% elif report.tone == 'amber' %}background:#fef3c7; color:#92400e; border:1px solid #fcd34d;{% elif report.tone == 'red' %}background:#fee2e2; color:#991b1b; border:1px solid #fca5a5;{% else %}background:#e2e8f0; color:#334155; border:1px solid #cbd5e1;{% endif %}">
+                                {{ report.grade }} &middot; {{ report.healthy_pct }}% Healthy
+                            </span>
+                            <small style="font-size: 0.75rem; font-weight: 700; color: #475569;">Legacy YOLOv5 Estimate (Uncalibrated &mdash; may over-flag dense or dark-lit grains)</small>
+                        </div>
                     {% endif %}
                     <p style="background: #ffffff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 0.9rem 1rem; font-size: 1.05rem; font-weight: bold; color: #14532d; margin: 0; line-height: 1.4;">{{ result }}</p>
                     {% if report and report.total_count > 100 %}
@@ -140,7 +143,9 @@
                         {% endif %}
                     </div>
                     {% endif %}
-                    <p style="font-size: 0.85rem; color: #334155; margin: 0.75rem 0 0 0;">Prototype grading threshold — verify against official mandi/lab standards.</p>
+                    <p role="note" style="background: #fffbeb; color: #78350f; border: 1px solid #fcd34d; border-radius: 10px; padding: 0.7rem 0.9rem; font-size: 0.83rem; font-weight: 600; margin: 0.85rem 0 0 0; text-align: left; line-height: 1.45;">
+                        <strong>Disclaimer:</strong> Prototype AI screening only &mdash; please do not depend completely on these results to accept, reject, or price your harvest. Always verify with an agronomist or official mandi / lab grading standards.
+                    </p>
                     
                     <button onclick="window.location.href='/grain-check'" style="margin-top: 1.5rem; padding: 0.8rem 1.5rem; background: #2e7d32; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: 0.3s;">
                         New Assessment

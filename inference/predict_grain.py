@@ -4,7 +4,7 @@ import os
 import threading
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageDraw
 from torchvision import models, ops, transforms
 
 YOLOV5_HUB_REF = "ultralytics/yolov5:915bbf2"
@@ -46,9 +46,15 @@ def _get_model(model_path):
         model = _MODEL_CACHE.get(resolved_path)
         if model is None:
             _verify_sha256(resolved_path, EXPECTED_WEIGHTS_SHA256)
-            # Load the custom YOLOv5 model from a pinned hub commit
+            # Load the custom YOLOv5 model from a pinned hub commit without interactive stdin prompt
             try:
-                model = torch.hub.load(YOLOV5_HUB_REF, 'custom', path=resolved_path, force_reload=False)
+                model = torch.hub.load(
+                    YOLOV5_HUB_REF,
+                    'custom',
+                    path=resolved_path,
+                    force_reload=False,
+                    trust_repo=True,
+                )
             except Exception as e:
                 raise RuntimeError(f"Error loading YOLOv5 model: {e}") from e
             _MODEL_CACHE[resolved_path] = model
@@ -69,10 +75,29 @@ def predict_wheat_quality(image_path, model_path='models/grain_yolov5_best.pt', 
 
     with _INFERENCE_LOCK:
         results = model(image_path)
-        results.render()  # Draws boxes onto results.ims[0] in place
-        rendered_img = Image.fromarray(results.ims[0])
-        rendered_img.save(annotated_path)
         predictions_data = results.pandas().xyxy[0].to_dict(orient="records")
+        if len(predictions_data) > 30:
+            # Draw clean color-coded boxes without unreadable overlapping text on dense piles
+            with Image.open(image_path) as raw_img:
+                rendered_img = raw_img.convert("RGB")
+            draw = ImageDraw.Draw(rendered_img)
+            for det in predictions_data:
+                name = str(det.get("name", "")).lower()
+                if "healthy" in name or "good" in name:
+                    color = (34, 197, 94)    # green
+                elif "bad" in name or "damaged" in name or "broken" in name:
+                    color = (239, 68, 68)    # red
+                else:
+                    color = (245, 158, 11)   # amber
+                draw.rectangle(
+                    [float(det["xmin"]), float(det["ymin"]), float(det["xmax"]), float(det["ymax"])],
+                    outline=color,
+                    width=2,
+                )
+        else:
+            results.render()  # Draws labeled boxes onto results.ims[0] in place
+            rendered_img = Image.fromarray(results.ims[0])
+        rendered_img.save(annotated_path)
 
     return predictions_data
 

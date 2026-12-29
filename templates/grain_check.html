@@ -14,8 +14,60 @@
         .card { background: white; padding: 2.5rem; border-radius: 24px; box-shadow: 0 4px 20px rgba(0,0,0,0.03); border: 1px solid rgba(0,0,0,0.05); }
         
         /* Upload Zone styles merged with your classes */
-        .upload-zone { border: 2px dashed #cbd5e1; border-radius: 16px; padding: 4rem 2rem; text-align: center; cursor: pointer; transition: 0.3s; background: #f8fafc; margin-top: 1.5rem; display: flex; flex-direction: column; align-items: center; }
+        .upload-zone { border: 2px dashed #cbd5e1; border-radius: 16px; padding: 4rem 2rem; text-align: center; cursor: pointer; transition: border-color 180ms cubic-bezier(0.23, 1, 0.32, 1), background-color 180ms cubic-bezier(0.23, 1, 0.32, 1); background: #f8fafc; margin-top: 1.5rem; display: flex; flex-direction: column; align-items: center; }
         .upload-zone:hover, .upload-zone.dragover { border-color: #2e7d32; background: #f0fdf4; }
+
+        /* Animated Farm Selector Dropdown (matches Disease Check crop dropdown) */
+        .farm-select { position: relative; margin-top: 1rem; --ease-ui: cubic-bezier(0.23, 1, 0.32, 1); }
+        .farm-select-label { display: block; font-size: 0.85rem; font-weight: 700; color: #1e293b; margin-bottom: 0.4rem; }
+        .farm-select-trigger {
+            width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+            padding: 0.72rem 0.95rem; border: 1.5px solid #cbd5e1; border-radius: 12px; background: #ffffff;
+            color: #0f172a; font-family: inherit; font-size: 0.95rem; font-weight: 600; cursor: pointer;
+            transition: border-color 160ms var(--ease-ui), box-shadow 160ms var(--ease-ui), background-color 160ms var(--ease-ui), transform 120ms var(--ease-ui);
+        }
+        .farm-select-trigger:focus-visible { outline: none; border-color: #2e7d32; box-shadow: 0 0 0 3px rgba(46, 125, 50, 0.16); }
+        .farm-select-trigger:active { transform: scale(0.99); }
+        .farm-select.open .farm-select-trigger { border-color: #2e7d32; box-shadow: 0 0 0 3px rgba(46, 125, 50, 0.16); background: #f8fdf9; }
+        .farm-trigger-left { display: inline-flex; align-items: center; gap: 0.55rem; min-width: 0; }
+        .farm-trigger-left span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .farm-badge-dot { width: 9px; height: 9px; border-radius: 999px; background: #94a3b8; flex-shrink: 0; }
+        .farm-badge-dot[data-crop="Wheat"] { background: #2e7d32; }
+        .farm-badge-dot[data-crop="Paddy"] { background: #0284c7; }
+        .farm-badge-dot[data-crop="Cotton"] { background: #b45309; }
+        .farm-chevron { width: 16px; height: 16px; color: #475569; flex-shrink: 0; transition: transform 180ms var(--ease-ui), color 160ms var(--ease-ui); }
+        .farm-select.open .farm-chevron { transform: rotate(180deg); color: #1b4332; }
+        .farm-select-menu {
+            position: absolute; top: calc(100% + 6px); left: 0; right: 0; z-index: 40;
+            list-style: none; margin: 0; padding: 6px; border-radius: 14px;
+            background: #ffffff; border: 1px solid #cbd5e1; max-height: 240px; overflow-y: auto;
+            box-shadow: 0 14px 30px rgba(15, 23, 42, 0.12), 0 4px 10px rgba(15, 23, 42, 0.05);
+            transform-origin: top center;
+            opacity: 0; transform: translateY(-6px) scale(0.96); pointer-events: none;
+            transition: opacity 150ms var(--ease-ui), transform 180ms var(--ease-ui);
+        }
+        .farm-select.open .farm-select-menu { opacity: 1; transform: translateY(0) scale(1); pointer-events: auto; }
+        .farm-option {
+            display: flex; align-items: center; justify-content: space-between; gap: 0.6rem;
+            padding: 0.62rem 0.78rem; border-radius: 9px; cursor: pointer;
+            color: #1e293b; font-size: 0.92rem; font-weight: 600;
+            transition: background-color 140ms ease, color 140ms ease, transform 120ms var(--ease-ui);
+        }
+        .farm-option-main { display: inline-flex; align-items: center; gap: 0.55rem; min-width: 0; }
+        .farm-option-sub { font-size: 0.76rem; color: #475569; font-weight: 500; flex-shrink: 0; }
+        .farm-option[aria-selected="true"] { background: #ecfdf5; color: #14532d; }
+        .farm-option-check { width: 15px; height: 15px; color: #16a34a; opacity: 0; transform: scale(0.85); flex-shrink: 0; transition: opacity 150ms var(--ease-ui), transform 150ms var(--ease-ui); }
+        .farm-option[aria-selected="true"] .farm-option-check { opacity: 1; transform: scale(1); }
+        @media (hover: hover) and (pointer: fine) {
+            .farm-select-trigger:hover { border-color: #2e7d32; background: #f8fdf9; }
+            .farm-option:hover, .farm-option.is-focused { background: #f0fdf4; color: #14532d; transform: translateX(2px); }
+        }
+        @media (prefers-reduced-motion: reduce) {
+            .farm-select-menu { transform: none; transition: opacity 140ms ease; }
+            .farm-select.open .farm-select-menu { transform: none; }
+            .farm-chevron, .farm-option, .farm-select-trigger { transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease; }
+            .farm-option:hover, .farm-option.is-focused { transform: none; }
+        }
         
         @media (max-width: 800px) {
             .main-grid { grid-template-columns: 1fr; }
@@ -71,14 +123,42 @@
             <form action="/grain-check" method="POST" enctype="multipart/form-data" id="upload-form">
                 <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
                 {% if user_farms %}
-                <div style="margin-top: 1rem;">
-                    <label for="grain-farm-id" style="display: block; font-size: 0.85rem; font-weight: 700; color: #1e293b; margin-bottom: 0.35rem;">Link to Farm (Optional)</label>
-                    <select id="grain-farm-id" name="farm_id" style="width: 100%; padding: 0.6rem 0.75rem; border: 1px solid #cbd5e1; border-radius: 10px; font-family: inherit;">
-                        <option value="">— No specific farm —</option>
+                <div class="farm-select" id="farm-select-widget">
+                    <span class="farm-select-label" id="farm-select-label">Link to Farm (Optional)</span>
+                    <input type="hidden" id="grain-farm-id" name="farm_id" value="">
+                    <button type="button" class="farm-select-trigger" id="farm-select-trigger"
+                            aria-haspopup="listbox" aria-expanded="false" aria-labelledby="farm-select-label farm-select-value">
+                        <span class="farm-trigger-left">
+                            <span class="farm-badge-dot" id="farm-trigger-dot" data-crop="" aria-hidden="true"></span>
+                            <span id="farm-select-value">No specific farm</span>
+                        </span>
+                        <svg class="farm-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                            <path d="M6 9l6 6 6-6"/>
+                        </svg>
+                    </button>
+                    <ul class="farm-select-menu" id="farm-select-menu" role="listbox" tabindex="-1" aria-labelledby="farm-select-label">
+                        <li class="farm-option" role="option" data-value="" data-label="No specific farm" data-crop="" aria-selected="true">
+                            <span class="farm-option-main">
+                                <span class="farm-badge-dot" data-crop="" aria-hidden="true"></span>
+                                <span>No specific farm</span>
+                            </span>
+                            <svg class="farm-option-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 13l4 4L19 7"/>
+                            </svg>
+                        </li>
                         {% for f in user_farms %}
-                            <option value="{{ f.id }}">{{ f.name }} ({{ f.crop_type }})</option>
+                        <li class="farm-option" role="option" data-value="{{ f.id }}" data-label="{{ f.name }}" data-crop="{{ f.crop_type }}" aria-selected="false">
+                            <span class="farm-option-main">
+                                <span class="farm-badge-dot" data-crop="{{ f.crop_type }}" aria-hidden="true"></span>
+                                <span>{{ f.name }}</span>
+                                <span class="farm-option-sub">{{ f.crop_type }}</span>
+                            </span>
+                            <svg class="farm-option-check" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                                <path d="M5 13l4 4L19 7"/>
+                            </svg>
+                        </li>
                         {% endfor %}
-                    </select>
+                    </ul>
                 </div>
                 {% endif %}
                 <div class="upload-zone" id="drop-zone" onclick="document.getElementById('file-input').click()">
@@ -267,6 +347,70 @@
             fileInput.files = dt.files;
             if(fileInput.files.length > 0) uploadForm.submit();
         });
+
+        // Accessible animated farm dropdown (only mounts when user has farms)
+        (function initFarmSelect() {
+            const widget = document.getElementById('farm-select-widget');
+            if (!widget) return;
+            const trigger = document.getElementById('farm-select-trigger');
+            const menu = document.getElementById('farm-select-menu');
+            const hiddenInput = document.getElementById('grain-farm-id');
+            const valueEl = document.getElementById('farm-select-value');
+            const triggerDot = document.getElementById('farm-trigger-dot');
+            const options = Array.from(menu.querySelectorAll('.farm-option'));
+            let focusIdx = 0;
+
+            function setOpen(nextOpen) {
+                widget.classList.toggle('open', nextOpen);
+                trigger.setAttribute('aria-expanded', String(nextOpen));
+                if (nextOpen) {
+                    focusIdx = Math.max(0, options.findIndex(o => o.getAttribute('aria-selected') === 'true'));
+                    highlightOption(focusIdx);
+                }
+            }
+
+            function highlightOption(idx) {
+                options.forEach((opt, i) => opt.classList.toggle('is-focused', i === idx));
+            }
+
+            function selectOption(opt) {
+                hiddenInput.value = opt.getAttribute('data-value');
+                valueEl.textContent = opt.getAttribute('data-label');
+                triggerDot.setAttribute('data-crop', opt.getAttribute('data-crop'));
+                options.forEach(o => o.setAttribute('aria-selected', String(o === opt)));
+                setOpen(false);
+                trigger.focus();
+            }
+
+            trigger.addEventListener('click', () => setOpen(!widget.classList.contains('open')));
+            options.forEach((opt, idx) => {
+                opt.addEventListener('click', () => selectOption(opt));
+                opt.addEventListener('pointerenter', () => { focusIdx = idx; highlightOption(idx); });
+            });
+
+            trigger.addEventListener('keydown', (e) => {
+                const isOpen = widget.classList.contains('open');
+                if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                    e.preventDefault();
+                    if (!isOpen) {
+                        setOpen(true);
+                    } else {
+                        focusIdx = (focusIdx + (e.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+                        highlightOption(focusIdx);
+                    }
+                } else if ((e.key === 'Enter' || e.key === ' ') && isOpen) {
+                    e.preventDefault();
+                    selectOption(options[focusIdx]);
+                } else if (e.key === 'Escape' && isOpen) {
+                    e.preventDefault();
+                    setOpen(false);
+                }
+            });
+
+            document.addEventListener('click', (e) => {
+                if (!widget.contains(e.target)) setOpen(false);
+            });
+        })();
     </script>
 </body>
 </html>

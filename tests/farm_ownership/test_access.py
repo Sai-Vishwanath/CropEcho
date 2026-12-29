@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 from contextlib import chdir
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 from types import ModuleType
 from unittest.mock import Mock, patch
 from urllib.parse import urlsplit
@@ -1268,7 +1268,8 @@ class DashboardAccess(unittest.TestCase):
         grove_id = self.ids["Grove"]
         meadow_id = self.ids["Meadow"]
         tok = self.csrf_token(self.alice)
-        today = date.today().isoformat()
+        today_dt = datetime.now(timezone.utc).date()
+        today = today_dt.isoformat()
 
         # Anonymous blocked (302 -> /login)
         self.assertEqual(self.anonymous.get(f"/farm/{orchard_id}/sustainability").status_code, 302)
@@ -1280,7 +1281,7 @@ class DashboardAccess(unittest.TestCase):
         self.assertEqual(self.alice.post(f"/farm/{meadow_id}/harvest", data={"csrf_token": tok, "harvest_date": today, "yield_tonnes": "4.0"}).status_code, 404)
 
         # Validation rejects future date, negative/zero runtime, NaN
-        future = (date.today() + timedelta(days=2)).isoformat()
+        future = (today_dt + timedelta(days=2)).isoformat()
         self.assertEqual(self.alice.post(f"/farm/{orchard_id}/irrigation", data={"csrf_token": tok, "irrigation_date": future, "runtime_minutes": "60", "flow_lpm": "100"}).status_code, 400)
         self.assertEqual(self.alice.post(f"/farm/{orchard_id}/irrigation", data={"csrf_token": tok, "irrigation_date": today, "runtime_minutes": "0", "flow_lpm": "100"}).status_code, 400)
         self.assertEqual(self.alice.post(f"/farm/{orchard_id}/harvest", data={"csrf_token": tok, "harvest_date": today, "yield_tonnes": "nan"}).status_code, 400)

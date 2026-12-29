@@ -99,7 +99,7 @@
                          alt="Analyzed Grains" style="max-width: 100%; height: auto; border-radius: 10px; margin-bottom: 0.5rem; border: 1px solid #bbf7d0;">
                     {% if report and report.total_count > 0 %}
                     <p style="font-size: 0.78rem; color: #475569; margin: 0 0 0.9rem 0; font-weight: 600;">
-                        Box colors: <span style="color:#15803d;">&#9632; Healthy</span> &middot; <span style="color:#b91c1c;">&#9632; Bad</span> &middot; <span style="color:#b45309;">&#9632; Impurity</span>
+                        Box colors: <span style="color:#15803d;">&#9632; Healthy</span> &middot; <span style="color:#b91c1c;">&#9632; Bad</span> &middot; <span style="color:#b45309;">&#9632; Impurity</span> &middot; <span style="color:#475569;">&#9632; Uncertain</span>
                     </p>
                     {% endif %}
                     {% endif %}
@@ -107,15 +107,47 @@
                     {% if report %}
                         <div style="margin-bottom: 0.75rem; display: flex; flex-direction: column; align-items: center; gap: 0.3rem;">
                             <span style="display: inline-block; padding: 6px 16px; border-radius: 999px; font-weight: 800; font-size: 1rem; {% if report.tone == 'green' %}background:#dcfce7; color:#166534; border:1px solid #86efac;{% elif report.tone == 'amber' %}background:#fef3c7; color:#92400e; border:1px solid #fcd34d;{% elif report.tone == 'red' %}background:#fee2e2; color:#991b1b; border:1px solid #fca5a5;{% else %}background:#e2e8f0; color:#334155; border:1px solid #cbd5e1;{% endif %}">
-                                {{ report.grade }} &middot; {{ report.healthy_pct }}% Healthy
+                                {% if report.grade in ['Sampled Only', 'Inconclusive', 'Ungraded'] %}
+                                    {{ report.grade }} &middot; {{ report.coverage_pct }}% Scored
+                                {% else %}
+                                    {{ report.grade }} &middot; {{ report.healthy_pct }}% Healthy
+                                {% endif %}
                             </span>
-                            <small style="font-size: 0.75rem; font-weight: 700; color: #475569;">Two-Stage Prototype (YOLOv5 grain boxes + WheatVision classifier; up to 120 grains scored per scan)</small>
+                            <small style="font-size: 0.75rem; font-weight: 700; color: #475569;">Two-Stage Prototype (YOLOv5 boxes + WheatVision classifier; confidence &ge; 75%, max 120 scored)</small>
                         </div>
                     {% endif %}
-                    <p style="background: #ffffff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 0.9rem 1rem; font-size: 1.05rem; font-weight: bold; color: #14532d; margin: 0; line-height: 1.4;">{{ result }}</p>
-                    {% if report and report.total_count > 100 %}
+                    <p style="background: #ffffff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 0.9rem 1rem; font-size: 0.98rem; font-weight: bold; color: #14532d; margin: 0; line-height: 1.45;">{{ result }}</p>
+                    {% if report and report.total_count > 0 %}
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(86px, 1fr)); gap: 0.5rem; margin-top: 0.75rem;">
+                        <div style="background:#f0fdf4; border:1px solid #86efac; border-radius:8px; padding:0.45rem;">
+                            <small style="display:block; font-size:0.7rem; color:#166534; font-weight:700;">Healthy</small>
+                            <strong style="color:#14532d; font-size:1.05rem;">{{ report.healthy_count }}</strong>
+                        </div>
+                        <div style="background:#fef2f2; border:1px solid #fca5a5; border-radius:8px; padding:0.45rem;">
+                            <small style="display:block; font-size:0.7rem; color:#991b1b; font-weight:700;">Bad</small>
+                            <strong style="color:#7f1d1d; font-size:1.05rem;">{{ report.bad_count }}</strong>
+                        </div>
+                        <div style="background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; padding:0.45rem;">
+                            <small style="display:block; font-size:0.7rem; color:#92400e; font-weight:700;">Impurities</small>
+                            <strong style="color:#78350f; font-size:1.05rem;">{{ report.impurity_count }}</strong>
+                        </div>
+                        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:0.45rem;">
+                            <small style="display:block; font-size:0.7rem; color:#334155; font-weight:700;">Uncertain</small>
+                            <strong style="color:#0f172a; font-size:1.05rem;">{{ report.uncertain_count }}</strong>
+                        </div>
+                        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:0.45rem;">
+                            <small style="display:block; font-size:0.7rem; color:#334155; font-weight:700;">Unscored</small>
+                            <strong style="color:#0f172a; font-size:1.05rem;">{{ report.unscored_count }}</strong>
+                        </div>
+                    </div>
+                    {% endif %}
+                    {% if report and (report.unscored_count > 0 or report.detected_total > 100) %}
                     <p role="note" style="background: #fef3c7; color: #92400e; border: 1px solid #fcd34d; border-radius: 10px; padding: 0.65rem 0.9rem; font-size: 0.84rem; font-weight: 600; margin: 0.75rem 0 0 0; text-align: left;">
-                        High grain density detected ({{ report.total_count }} boxes). This model is trained on sparser white-paper samples — spread 20&ndash;50 grains in a single layer on bright white paper for more accurate healthy/bad classification.
+                        {% if report.unscored_count > 0 %}
+                            Only {{ report.total_count }} of {{ report.detected_total }} detected grains ({{ report.coverage_pct }}%) were scored &mdash; {{ report.unscored_count }} remained unscored, so no final Grade A/B/C is assigned. Spread 20&ndash;50 grains in a single layer on bright white paper for full coverage.
+                        {% else %}
+                            High grain density detected ({{ report.detected_total }} boxes). Spread 20&ndash;50 grains in a single layer on bright white paper for more accurate screening.
+                        {% endif %}
                     </p>
                     {% endif %}
                     {% if impurity_report or defect_check %}

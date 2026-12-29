@@ -35,6 +35,32 @@ class GrainGradingTests(unittest.TestCase):
         self.assertEqual(res["total_count"], 1)
         self.assertEqual(res["grade"], "Grade A")
 
+    def test_sampled_only_when_coverage_below_half(self):
+        dets = [{"name": "healthy seed"}] * 120 + [{"name": "unscored"}] * 608
+        res = grade_grain_detections(dets, external_impurity_count=2)
+        self.assertEqual(res["grade"], "Sampled Only")
+        self.assertEqual(res["detected_total"], 728)
+        self.assertEqual(res["unscored_count"], 608)
+        self.assertEqual(res["impurity_count"], 2)
+        self.assertEqual(res["impurity_source"], "YOLOv8n")
+        self.assertAlmostEqual(res["coverage_pct"], 16.5, places=1)
+        self.assertIn("608 Unscored", res["summary"])
+        self.assertIn("2 Impurities (YOLOv8n)", res["summary"])
+
+    def test_inconclusive_when_too_many_uncertain(self):
+        dets = [{"name": "healthy seed"}] * 14 + [{"name": "uncertain"}] * 6
+        res = grade_grain_detections(dets)
+        self.assertEqual(res["grade"], "Inconclusive")
+        self.assertEqual(res["uncertain_count"], 6)
+        self.assertAlmostEqual(res["uncertain_pct"], 30.0, places=1)
+
+    def test_external_impurities_prevent_false_grade_a(self):
+        dets = [{"name": "healthy seed"}] * 20
+        res = grade_grain_detections(dets, external_impurity_count=2)
+        # 2 / (20 + 2) = 9.1% impurities -> must NOT be Grade A or Grade B
+        self.assertEqual(res["grade"], "Grade C")
+        self.assertEqual(res["impurity_count"], 2)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

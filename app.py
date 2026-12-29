@@ -974,7 +974,6 @@ def grain_check():
 
         try:
             detections = predict_wheat_quality(filepath, output_path=annotated_path)
-            report = grain_grading.grade_grain_detections(detections)
 
             impurity_report = None
             defect_check = None
@@ -986,6 +985,9 @@ def grain_check():
                 defect_check = predict_wheat_defect_cls(filepath)
             except Exception as def_err:
                 print(f"Grain defect check error: {type(def_err).__name__}")
+
+            ext_imp = impurity_report["total"] if impurity_report else 0
+            report = grain_grading.grade_grain_detections(detections, external_impurity_count=ext_imp)
 
             try:
                 saved = GrainScan(

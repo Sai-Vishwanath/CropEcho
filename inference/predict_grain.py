@@ -79,66 +79,81 @@ def _load_wheatvision_model(model_path='models/wheatvision_defect_resnet50.pth')
         return entry
 
 
-def _relabel_with_wheatvision(image_path, predictions_data, wv_path='models/wheatvision_defect_resnet50.pth', max_crops=120):
+def _relabel_with_wheatvision(
+    image_path,
+    predictions_data,
+    wv_path='models/wheatvision_defect_resnet50.pth',
+    max_crops=120,
+    min_cls_conf=0.75,
+):
     """Two-stage refinement: classify YOLOv5 grain box crops with WheatVision ResNet-50.
 
-    Returns (updated_predictions, used_two_stage_bool). Keeps legacy labels if the
-    WheatVision checkpoint is missing.
+    Labels low-confidence or tiny crops as 'uncertain' instead of forcing them into
+    healthy/bad, and marks boxes beyond max_crops as 'unscored' so callers report
+    honest coverage rather than silently dropping detected grains.
     """
     entry = _load_wheatvision_model(wv_path)
     if entry is None or not predictions_data:
         return predictions_data, False
     cls_model, classes = entry
 
-    # Rank non-impurity boxes by detector confidence so dense piles cap cleanly
-    candidate_indices = sorted(
+    non_impurity_ranked = sorted(
         (
             i for i, d in enumerate(predictions_data)
             if "impurity" not in str(d.get("name", "")).lower()
         ),
         key=lambda i: float(predictions_data[i].get("confidence", 0.0)),
         reverse=True,
-    )[:max_crops]
-    if not candidate_indices:
+    )
+    if not non_impurity_ranked:
         return predictions_data, False
+
+    candidate_indices = non_impurity_ranked[:max_crops]
+    unscored_indices = set(non_impurity_ranked[max_crops:])
 
     with Image.open(image_path) as raw_img:
         im = raw_img.convert("RGB")
     w, h = im.size
     tensors = []
     valid_indices = []
+    tiny_indices = set()
     for i in candidate_indices:
         d = predictions_data[i]
         x1, y1, x2, y2 = float(d["xmin"]), float(d["ymin"]), float(d["xmax"]), float(d["ymax"])
         pw, ph = (x2 - x1) * 0.12, (y2 - y1) * 0.12
         box = (max(0, int(x1 - pw)), max(0, int(y1 - ph)), min(w, int(x2 + pw)), min(h, int(y2 + ph)))
         if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+            tiny_indices.add(i)
             continue
         tensors.append(_WHEATVISION_TF(im.crop(box)))
         valid_indices.append(i)
 
-    if not tensors:
-        return predictions_data, False
-
-    with _INFERENCE_LOCK, torch.no_grad():
-        preds = []
-        for start in range(0, len(tensors), 32):
-            batch = torch.stack(tensors[start:start + 32])
-            logits = cls_model(batch)
-            probs = torch.nn.functional.softmax(logits, dim=1)
-            confs, idxs = probs.max(dim=1)
-            preds.extend(zip(idxs.tolist(), confs.tolist()))
+    preds = []
+    if tensors:
+        with _INFERENCE_LOCK, torch.no_grad():
+            for start in range(0, len(tensors), 32):
+                batch = torch.stack(tensors[start:start + 32])
+                logits = cls_model(batch)
+                probs = torch.nn.functional.softmax(logits, dim=1)
+                confs, idxs = probs.max(dim=1)
+                preds.extend(zip(idxs.tolist(), confs.tolist()))
 
     updated = [dict(d) for d in predictions_data]
-    # Keep only classified grain boxes (+ any impurity boxes) when dense pile is capped
-    keep_set = {i for i, d in enumerate(predictions_data) if "impurity" in str(d.get("name", "")).lower()}
+    for i in tiny_indices:
+        updated[i]["name"] = "uncertain"
+        updated[i]["confidence"] = 0.0
+    for i in unscored_indices:
+        updated[i]["name"] = "unscored"
     for i, (cls_idx, conf_val) in zip(valid_indices, preds):
         wv_label = classes[int(cls_idx)]
-        updated[i]["name"] = "healthy seed" if wv_label == "healthy" else "bad seed"
-        updated[i]["confidence"] = round(float(conf_val), 4)
-        keep_set.add(i)
+        conf_f = float(conf_val)
+        if conf_f < float(min_cls_conf):
+            updated[i]["name"] = "uncertain"
+        else:
+            updated[i]["name"] = "healthy seed" if wv_label == "healthy" else "bad seed"
+        updated[i]["confidence"] = round(conf_f, 4)
 
-    return [updated[i] for i in sorted(keep_set)], True
+    return updated, True
 
 
 def predict_wheat_quality(
@@ -173,10 +188,14 @@ def predict_wheat_quality(
         draw = ImageDraw.Draw(rendered_img)
         for det in predictions_data:
             name = str(det.get("name", "")).lower()
+            if name == "unscored":
+                continue  # Don't draw noisy boxes over hundreds of unscored grains
             if "healthy" in name or "good" in name:
                 color = (34, 197, 94)    # green
             elif "bad" in name or "damaged" in name or "broken" in name:
                 color = (239, 68, 68)    # red
+            elif name == "uncertain":
+                color = (100, 116, 139)  # slate gray
             else:
                 color = (245, 158, 11)   # amber
             draw.rectangle(

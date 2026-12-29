@@ -16,7 +16,7 @@ from werkzeug.utils import secure_filename
 from dotenv import load_dotenv
 from datetime import datetime, timezone
 from inference.predict_disease import is_crop_disease_model_available, predict_crop_disease
-from inference.predict_grain import predict_wheat_quality
+from inference.predict_grain import predict_wheat_defect_cls, predict_wheat_impurity, predict_wheat_quality
 from core.sensor_engine import CropEchoEngine
 from core import grain_grading, marketplace_service, satellite_service, sustainability_service, yield_model
 from flask_sqlalchemy import SQLAlchemy
@@ -976,6 +976,17 @@ def grain_check():
             detections = predict_wheat_quality(filepath, output_path=annotated_path)
             report = grain_grading.grade_grain_detections(detections)
 
+            impurity_report = None
+            defect_check = None
+            try:
+                impurity_report = predict_wheat_impurity(filepath)
+            except Exception as imp_err:
+                print(f"Grain impurity check error: {type(imp_err).__name__}")
+            try:
+                defect_check = predict_wheat_defect_cls(filepath)
+            except Exception as def_err:
+                print(f"Grain defect check error: {type(def_err).__name__}")
+
             try:
                 saved = GrainScan(
                     user_id=current_user.id,
@@ -1012,6 +1023,8 @@ def grain_check():
                 'grain_check.html',
                 result=report["summary"],
                 report=report,
+                impurity_report=impurity_report,
+                defect_check=defect_check,
                 image_url=url_for('serve_uploaded_image', filename=annotated_name),
                 user_farms=user_farms,
                 recent_scans=recent_scans,

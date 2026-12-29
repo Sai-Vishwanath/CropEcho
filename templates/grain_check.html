@@ -105,6 +105,31 @@
                         </span>
                     {% endif %}
                     <p style="background: #ffffff; border: 1px solid #bbf7d0; border-radius: 10px; padding: 0.9rem 1rem; font-size: 1.05rem; font-weight: bold; color: #14532d; margin: 0; line-height: 1.4;">{{ result }}</p>
+                    {% if impurity_report or defect_check %}
+                    <div style="display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 0.75rem; margin-top: 0.85rem; text-align: left;">
+                        {% if impurity_report %}
+                        <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.75rem 0.9rem;">
+                            <small style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:0.2rem;">Foreign-Matter Check (YOLOv8n)</small>
+                            {% if impurity_report.total == 0 %}
+                                <strong style="color:#166534; font-size:0.92rem;">No bark, stone, straw, or husk detected</strong>
+                            {% else %}
+                                <strong style="color:#92400e; font-size:0.92rem;">
+                                    {{ impurity_report.total }} item(s):
+                                    {% for k, v in impurity_report.counts.items() %}{{ v }} {{ k }}{% if not loop.last %}, {% endif %}{% endfor %}
+                                </strong>
+                            {% endif %}
+                        </div>
+                        {% endif %}
+                        {% if defect_check %}
+                        <div style="background: #ffffff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 0.75rem 0.9rem;">
+                            <small style="display:block; font-size:0.75rem; font-weight:700; color:#475569; margin-bottom:0.2rem;">Whole-Sample Defect Screen (WheatVision)</small>
+                            <strong style="color:{{ '#166534' if defect_check.label == 'healthy' else '#991b1b' }}; font-size:0.92rem;">
+                                {{ defect_check.label | title }} ({{ defect_check.confidence }}%)
+                            </strong>
+                        </div>
+                        {% endif %}
+                    </div>
+                    {% endif %}
                     <p style="font-size: 0.85rem; color: #334155; margin: 0.75rem 0 0 0;">Prototype grading threshold — verify against official mandi/lab standards.</p>
                     
                     <button onclick="window.location.href='/grain-check'" style="margin-top: 1.5rem; padding: 0.8rem 1.5rem; background: #2e7d32; color: white; border: none; border-radius: 8px; font-weight: bold; cursor: pointer; transition: 0.3s;">

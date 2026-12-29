@@ -84,6 +84,8 @@ class DashboardAccess(unittest.TestCase):
             setattr(modules[name], symbol, stub)
         modules["inference.predict_disease"].is_crop_disease_model_available = cls.model_available
         modules["inference.predict_disease"].predict_wheat_disease = cls.vision
+        modules["inference.predict_grain"].predict_wheat_impurity = Mock(return_value=None)
+        modules["inference.predict_grain"].predict_wheat_defect_cls = Mock(return_value=None)
 
         sat_spec = importlib.util.spec_from_file_location("core.satellite_service", repo / "core/satellite_service.py")
         sat_mod = importlib.util.module_from_spec(sat_spec)

@@ -2,12 +2,22 @@ import hashlib
 import hmac
 import os
 import threading
+import numpy as np
 import torch
 from PIL import Image
+from torchvision import models, ops, transforms
 
 YOLOV5_HUB_REF = "ultralytics/yolov5:915bbf2"
 EXPECTED_WEIGHTS_SHA256 = "9491153e0f894b9f4672b77ce6d524b0d7d2629ca2f60fbc0cc22cf6110d0278"
 _HASH_CHUNK_SIZE = 1024 * 1024
+
+_IMPURITY_CLASSES = ("bark", "stone", "straw", "wheat husk")
+_WHEATVISION_TF = transforms.Compose([
+    transforms.Resize(256),
+    transforms.CenterCrop(224),
+    transforms.ToTensor(),
+    transforms.Normalize(mean=[0.485, 0.456, 0.406], std=[0.229, 0.224, 0.225]),
+])
 
 _MODEL_CACHE = {}
 _MODEL_LOCK = threading.Lock()
@@ -65,6 +75,117 @@ def predict_wheat_quality(image_path, model_path='models/grain_yolov5_best.pt', 
         predictions_data = results.pandas().xyxy[0].to_dict(orient="records")
 
     return predictions_data
+
+
+def _letterbox_640(image):
+    """Resize RGB PIL image preserving aspect ratio onto a 640x640 gray canvas."""
+    target = 640
+    w, h = image.size
+    scale = min(target / max(1, w), target / max(1, h))
+    nw, nh = max(1, int(round(w * scale))), max(1, int(round(h * scale)))
+    resized = image.resize((nw, nh), Image.Resampling.BILINEAR)
+    canvas = Image.new("RGB", (target, target), (114, 114, 114))
+    pad_x, pad_y = (target - nw) // 2, (target - nh) // 2
+    canvas.paste(resized, (pad_x, pad_y))
+    return canvas
+
+
+def predict_wheat_impurity(
+    image_path,
+    model_path='models/grain_impurity_yolov8n.torchscript',
+    conf_thresh=0.35,
+    iou_thresh=0.45,
+):
+    """Run TorchScript YOLOv8n impurity detection (bark, stone, straw, wheat husk).
+
+    Returns None when the TorchScript artifact is absent so callers degrade cleanly.
+    """
+    resolved_path = os.path.abspath(model_path)
+    if not os.path.isfile(resolved_path):
+        return None
+
+    with _MODEL_LOCK:
+        model = _MODEL_CACHE.get(resolved_path)
+        if model is None:
+            model = torch.jit.load(resolved_path, map_location=torch.device('cpu'))
+            model.eval()
+            _MODEL_CACHE[resolved_path] = model
+
+    with Image.open(image_path) as raw_img:
+        canvas = _letterbox_640(raw_img.convert("RGB"))
+    arr = np.asarray(canvas, dtype=np.float32) / 255.0
+    tensor = torch.from_numpy(arr).permute(2, 0, 1).unsqueeze(0)
+
+    with _INFERENCE_LOCK, torch.no_grad():
+        raw_out = model(tensor)
+    preds = raw_out[0] if isinstance(raw_out, (tuple, list)) else raw_out
+    # YOLOv8 head outputs (1, 4 + nc, 8400) -> transpose to (8400, 4 + nc)
+    preds = preds[0].transpose(0, 1)
+    boxes_cxcywh = preds[:, :4]
+    cls_scores = preds[:, 4:4 + len(_IMPURITY_CLASSES)]
+    scores, cls_ids = cls_scores.max(dim=1)
+    keep_mask = scores >= float(conf_thresh)
+
+    counts = {}
+    detections = []
+    if keep_mask.any():
+        cxcywh = boxes_cxcywh[keep_mask]
+        sc = scores[keep_mask]
+        ci = cls_ids[keep_mask]
+        xyxy = torch.empty_like(cxcywh)
+        xyxy[:, 0] = cxcywh[:, 0] - cxcywh[:, 2] * 0.5
+        xyxy[:, 1] = cxcywh[:, 1] - cxcywh[:, 3] * 0.5
+        xyxy[:, 2] = cxcywh[:, 0] + cxcywh[:, 2] * 0.5
+        xyxy[:, 3] = cxcywh[:, 1] + cxcywh[:, 3] * 0.5
+        keep_idx = ops.nms(xyxy, sc, float(iou_thresh))
+        for idx in keep_idx.tolist()[:50]:
+            label = _IMPURITY_CLASSES[int(ci[idx].item())]
+            conf = round(float(sc[idx].item()) * 100.0, 1)
+            counts[label] = counts.get(label, 0) + 1
+            detections.append({"label": label, "confidence": conf})
+
+    return {
+        "available": True,
+        "total": sum(counts.values()),
+        "counts": dict(sorted(counts.items())),
+        "detections": detections,
+    }
+
+
+def predict_wheat_defect_cls(image_path, model_path='models/wheatvision_defect_resnet50.pth'):
+    """Run companion WheatVision ResNet-50 binary screen (healthy vs damaged).
+
+    Returns None when the checkpoint is absent so callers degrade cleanly.
+    """
+    resolved_path = os.path.abspath(model_path)
+    if not os.path.isfile(resolved_path):
+        return None
+
+    with _MODEL_LOCK:
+        entry = _MODEL_CACHE.get(resolved_path)
+        if entry is None:
+            ckpt = torch.load(resolved_path, map_location=torch.device('cpu'), weights_only=True)
+            classes = ckpt['class_names']
+            model = models.resnet50()
+            model.fc = torch.nn.Linear(model.fc.in_features, len(classes))
+            model.load_state_dict(ckpt['model_state_dict'])
+            model.eval()
+            entry = (model, classes)
+            _MODEL_CACHE[resolved_path] = entry
+        model, classes = entry
+
+    with Image.open(image_path) as raw_img:
+        img = raw_img.convert("RGB")
+    tensor = _WHEATVISION_TF(img).unsqueeze(0)
+    with _INFERENCE_LOCK, torch.no_grad():
+        probs = torch.nn.functional.softmax(model(tensor)[0], dim=0)
+        conf, pred_idx = torch.max(probs, 0)
+    return {
+        "available": True,
+        "label": classes[int(pred_idx.item())],
+        "confidence": round(float(conf.item()) * 100.0, 1),
+    }
+
 
 # --- Test the script locally ---
 if __name__ == "__main__":

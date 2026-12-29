@@ -28,6 +28,7 @@ Crop API Keys.txt
 *.h5
 *.onnx
 *.joblib
+*.torchscript
 
 # System & Editor Files
 .DS_Store

@@ -13,12 +13,14 @@
     "rain_anom_ratio",
     "tmax_anom_c"
   ],
-  "note": "Chronological V1 vs V2 comparison on identical matched rows (test >= 2021).",
+  "note": "Chronological V1 vs V2 metrics evaluated strictly on held-out test >= 2021; saved deployment bundle is then refit on all 1997-2022 rows.",
   "crops": {
     "Wheat": {
       "train_rows": 10144,
       "val_rows": 1053,
       "test_rows": 1104,
+      "final_refit_rows": 12301,
+      "final_refit_years": "1997-2022",
       "v1_test": {
         "mae": 0.2982,
         "rmse": 0.4285,
@@ -42,6 +44,8 @@
       "train_rows": 19099,
       "val_rows": 2331,
       "test_rows": 2310,
+      "final_refit_rows": 23740,
+      "final_refit_years": "1997-2022",
       "v1_test": {
         "mae": 0.3676,
         "rmse": 0.5129,
@@ -65,6 +69,8 @@
       "train_rows": 5498,
       "val_rows": 721,
       "test_rows": 729,
+      "final_refit_rows": 6948,
+      "final_refit_years": "1997-2022",
       "v1_test": {
         "mae": 0.1369,
         "rmse": 0.2298,

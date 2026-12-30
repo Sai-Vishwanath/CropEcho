@@ -177,13 +177,21 @@ def main():
             val_med = s_recent[col].median()
             nat_entry[col] = round(float(val_med), 3) if pd.notna(val_med) else 0.0
 
-        models_v2[crop] = v2_pipe
+        # After honest held-out evaluation on test >= 2021, refit the deployment
+        # model on ALL 26 available years (1997-2022) so live predictions include
+        # the newest 4 years of climate and seed-technology trends.
+        v2_deploy_pipe = build_pipe(V2_NUMERIC)
+        v2_deploy_pipe.fit(cdf[V2_NUMERIC + CAT_FEATURES], cdf["yield"])
+
+        models_v2[crop] = v2_deploy_pipe
         state_lookups[crop] = st_table
         national_lookups[crop] = nat_entry
         comparison[crop] = {
             "train_rows": int(len(train)),
             "val_rows": int(len(val)),
             "test_rows": int(len(test)),
+            "final_refit_rows": int(len(cdf)),
+            "final_refit_years": "1997-2022",
             "v1_test": v1_m,
             "v2_val": v2_val_m,
             "v2_test": v2_m,
@@ -208,7 +216,7 @@ def main():
         "source": bundle["source"],
         "model_type": "HistGradientBoostingRegressor (scikit-learn)",
         "weather_features": WEATHER_FEATURES,
-        "note": "Chronological V1 vs V2 comparison on identical matched rows (test >= 2021).",
+        "note": "Chronological V1 vs V2 metrics evaluated strictly on held-out test >= 2021; saved deployment bundle is then refit on all 1997-2022 rows.",
         "crops": comparison,
     }, indent=2), encoding="utf-8")
     print(f"\nSaved -> {BUNDLE_V2_PATH} ({BUNDLE_V2_PATH.stat().st_size / 1024:.1f} KB)")

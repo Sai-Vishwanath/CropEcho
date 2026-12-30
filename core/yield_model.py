@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pandas as pd
 
+_BUNDLE_V2_PATH = Path(__file__).resolve().parents[1] / "models" / "yield_model_bundle_v2.joblib"
 _BUNDLE_PATH = Path(__file__).resolve().parents[1] / "models" / "yield_model_bundle.joblib"
 _BUNDLE_CACHE = None
 _BUNDLE_TRIED = False
@@ -73,12 +74,13 @@ def load_yield_bundle(bundle_path=None):
     if _BUNDLE_TRIED:
         return _BUNDLE_CACHE
     _BUNDLE_TRIED = True
-    if not _BUNDLE_PATH.exists():
+    chosen = _BUNDLE_V2_PATH if _BUNDLE_V2_PATH.exists() else _BUNDLE_PATH
+    if not chosen.exists():
         _BUNDLE_CACHE = None
         return None
     try:
         import joblib
-        _BUNDLE_CACHE = joblib.load(_BUNDLE_PATH)
+        _BUNDLE_CACHE = joblib.load(chosen)
     except Exception:
         _BUNDLE_CACHE = None
     return _BUNDLE_CACHE
@@ -105,7 +107,7 @@ def predict_regional_yield(crop_type, lat, lon, bundle=None):
         scope = "All-India Avg"
         matched_state = "Unknown"
 
-    row = pd.DataFrame([{
+    row_data = {
         "year_num": int(nat["latest_year"]) + 1,
         "log_area": math.log1p(float(ref["median_area"])),
         "lag1_yield": float(ref["lag1_yield"]),
@@ -114,16 +116,25 @@ def predict_regional_yield(crop_type, lat, lon, bundle=None):
         "state_hist_mean": float(ref["hist_mean"]),
         "state_name": matched_state,
         "season": ref["season"],
-    }])
+    }
+    weather_cols = active_bundle.get("weather_features", [])
+    for col in weather_cols:
+        row_data[col] = float(ref.get(col, nat.get(col, 0.0)))
+    row = pd.DataFrame([row_data])
 
     cap = float(active_bundle.get("caps_t_ha", {}).get(crop_type, 12.0))
     raw_pred = float(model.predict(row)[0])
     if not math.isfinite(raw_pred):
         return None
     pred = round(max(0.05, min(cap, raw_pred)), 2)
+    source_label = (
+        "ML Regional Baseline (DES APY + NASA POWER 1997-2023)"
+        if weather_cols
+        else "ML Regional Baseline (DES APY 1997-2023)"
+    )
     return {
         "yield_t_ha": pred,
         "state_scope": scope,
         "season": ref["season"],
-        "source": "ML Regional Baseline (DES APY 1997-2023)",
+        "source": source_label,
     }

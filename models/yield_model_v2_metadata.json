@@ -1,0 +1,88 @@
+{
+  "schema_version": 2,
+  "source": "DES District APY (1997-2023) + NASA POWER Agroclimatology (community=AG)",
+  "model_type": "HistGradientBoostingRegressor (scikit-learn)",
+  "weather_features": [
+    "season_rain_mm",
+    "season_tmean_c",
+    "season_tmax_c",
+    "heat_stress_days",
+    "dry_days",
+    "season_solar",
+    "season_rh_pct",
+    "rain_anom_ratio",
+    "tmax_anom_c"
+  ],
+  "note": "Chronological V1 vs V2 comparison on identical matched rows (test >= 2021).",
+  "crops": {
+    "Wheat": {
+      "train_rows": 10144,
+      "val_rows": 1053,
+      "test_rows": 1104,
+      "v1_test": {
+        "mae": 0.2982,
+        "rmse": 0.4285,
+        "r2": 0.8576
+      },
+      "v2_val": {
+        "mae": 0.3459,
+        "rmse": 0.4835,
+        "r2": 0.8438
+      },
+      "v2_test": {
+        "mae": 0.2879,
+        "rmse": 0.4111,
+        "r2": 0.8689
+      },
+      "delta_mae": -0.0103,
+      "delta_r2": 0.0113,
+      "winner": "V2 (NASA POWER)"
+    },
+    "Paddy": {
+      "train_rows": 19099,
+      "val_rows": 2331,
+      "test_rows": 2310,
+      "v1_test": {
+        "mae": 0.3676,
+        "rmse": 0.5129,
+        "r2": 0.673
+      },
+      "v2_val": {
+        "mae": 0.3392,
+        "rmse": 0.4757,
+        "r2": 0.7418
+      },
+      "v2_test": {
+        "mae": 0.3507,
+        "rmse": 0.4869,
+        "r2": 0.7054
+      },
+      "delta_mae": -0.0169,
+      "delta_r2": 0.0324,
+      "winner": "V2 (NASA POWER)"
+    },
+    "Cotton": {
+      "train_rows": 5498,
+      "val_rows": 721,
+      "test_rows": 729,
+      "v1_test": {
+        "mae": 0.1369,
+        "rmse": 0.2298,
+        "r2": 0.0732
+      },
+      "v2_val": {
+        "mae": 0.1194,
+        "rmse": 0.1703,
+        "r2": 0.3319
+      },
+      "v2_test": {
+        "mae": 0.1355,
+        "rmse": 0.2326,
+        "r2": 0.0508
+      },
+      "delta_mae": -0.0014,
+      "delta_r2": -0.0224,
+      "winner": "V2 (NASA POWER)"
+    }
+  }
+}

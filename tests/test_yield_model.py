@@ -20,7 +20,9 @@ class YieldModelTests(unittest.TestCase):
         self.assertIsNone(yield_model.load_yield_bundle(fake))
 
     def test_real_trained_bundle_predictions_if_present(self):
-        bundle_path = Path(__file__).resolve().parents[1] / "models" / "yield_model_bundle.joblib"
+        v2_path = Path(__file__).resolve().parents[1] / "models" / "yield_model_bundle_v2.joblib"
+        v1_path = Path(__file__).resolve().parents[1] / "models" / "yield_model_bundle.joblib"
+        bundle_path = v2_path if v2_path.exists() else v1_path
         if not bundle_path.exists():
             self.skipTest("Trained yield bundle not present")
         bundle = yield_model.load_yield_bundle(bundle_path)
@@ -33,6 +35,8 @@ class YieldModelTests(unittest.TestCase):
             self.assertIsNotNone(res)
             self.assertTrue(low <= res["yield_t_ha"] <= high, f"{crop}: {res}")
             self.assertIn("DES APY", res["source"])
+            if bundle.get("schema_version") == 2:
+                self.assertIn("NASA POWER", res["source"])
         # Unknown crop returns None
         self.assertIsNone(yield_model.predict_regional_yield("Barley", 30.9, 75.8, bundle=bundle))
 
